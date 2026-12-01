@@ -429,17 +429,43 @@ fn resolve_settings() -> Result<(config::AppSettings, Option<String>), SettingsF
     Ok((app_settings, key))
 }
 
-/// Sends one streamed partial reply from a worker. A send failure is logged
-/// once per worker (`failed` is the worker's flag); later partials are
-/// skipped, but the final result is still sent as usual.
-fn send_partial(
+/// Keep streamed text useful without making the UI rebuild RichEdit on every
+/// provider token. The final provider result always bypasses this limiter.
+const PARTIAL_UPDATE_INTERVAL: Duration = Duration::from_millis(50);
+
+pub(crate) struct PartialLimiter {
+    failed: bool,
+    last_sent: Option<Instant>,
+}
+
+impl PartialLimiter {
+    pub(crate) fn new() -> Self {
+        Self {
+            failed: false,
+            last_sent: None,
+        }
+    }
+
+    fn should_send(&mut self, now: Instant) -> bool {
+        !self.failed
+            && self.last_sent.is_none_or(|last| {
+                now.checked_duration_since(last)
+                    .is_some_and(|elapsed| elapsed >= PARTIAL_UPDATE_INTERVAL)
+            })
+    }
+}
+
+/// Sends one rate-limited streamed partial from a worker. A send failure is
+/// logged once per worker; later partials are skipped, while the final result
+/// is still delivered as usual.
+pub(crate) fn send_partial(
     proxy: &EventLoopProxy<UserEvent>,
-    failed: &mut bool,
+    limiter: &mut PartialLimiter,
     generation: u64,
     kind: PartialKind,
     text: &str,
 ) {
-    if *failed {
+    if !limiter.should_send(Instant::now()) {
         return;
     }
     if let Err(error) = proxy.send_event(UserEvent::Partial {
@@ -448,7 +474,9 @@ fn send_partial(
         text: text.to_string(),
     }) {
         eprintln!("Writely: could not deliver the partial reply: {error}");
-        *failed = true;
+        limiter.failed = true;
+    } else {
+        limiter.last_sent = Some(Instant::now());
     }
 }
 
@@ -470,12 +498,12 @@ fn spawn_check_thread(
             // The key lives only in this thread's request; it is never
             // logged or put in an error.
             let partial_proxy = worker_proxy.clone();
-            let mut partial_failed = false;
+            let mut partials = PartialLimiter::new();
             let result =
                 providers::suggest_stream(&app_settings, key.as_deref(), &sentence, &mut |text| {
                     send_partial(
                         &partial_proxy,
-                        &mut partial_failed,
+                        &mut partials,
                         my_generation,
                         PartialKind::Check,
                         text,
@@ -520,7 +548,7 @@ fn spawn_rewrite_thread(
             // The key lives only in this thread's request; it is never
             // logged or put in an error.
             let partial_proxy = worker_proxy.clone();
-            let mut partial_failed = false;
+            let mut partials = PartialLimiter::new();
             let result = providers::rewrite_stream(
                 &app_settings,
                 key.as_deref(),
@@ -529,7 +557,7 @@ fn spawn_rewrite_thread(
                 &mut |text| {
                     send_partial(
                         &partial_proxy,
-                        &mut partial_failed,
+                        &mut partials,
                         my_generation,
                         PartialKind::Rewrite(style),
                         text,
@@ -594,12 +622,12 @@ fn spawn_compose_thread(
             // The key lives only in this thread's request; it is never
             // logged or put in an error.
             let partial_proxy = worker_proxy.clone();
-            let mut partial_failed = false;
+            let mut partials = PartialLimiter::new();
             let result =
                 providers::compose_stream(&app_settings, key.as_deref(), &request, &mut |text| {
                     send_partial(
                         &partial_proxy,
-                        &mut partial_failed,
+                        &mut partials,
                         my_generation,
                         PartialKind::Compose,
                         text,
@@ -637,7 +665,7 @@ fn spawn_change_thread(
             // The key lives only in this thread's request; it is never
             // logged or put in an error.
             let partial_proxy = worker_proxy.clone();
-            let mut partial_failed = false;
+            let mut partials = PartialLimiter::new();
             let result = providers::change_stream(
                 &app_settings,
                 key.as_deref(),
@@ -646,7 +674,7 @@ fn spawn_change_thread(
                 &mut |text| {
                     send_partial(
                         &partial_proxy,
-                        &mut partial_failed,
+                        &mut partials,
                         my_generation,
                         PartialKind::Change,
                         text,
@@ -2395,6 +2423,10 @@ fn show_icon_at_caret(last_caret_error: &mut Option<String>) {
         Ok(Some(info)) => {
             *last_caret_error = None;
             overlay::show_at(&info.caret_rect);
+            // RichEdit and the dozen popup controls are expensive to create.
+            // Build them only after the first valid caret is found, while the
+            // user is idle rather than after they click the icon.
+            popup::warm_up();
         }
         Ok(None) => {
             *last_caret_error = None;
@@ -3034,7 +3066,7 @@ mod tests {
     use super::{
         compose_range, custom_source_text, dimmed_rgba, icon_ready, menu_updates, partial_target,
         pause_item_text, provider_item_text, ready_index, rewrite_retry_style, selected_text,
-        style_index, PartialKind, PartialState, Pending,
+        style_index, PartialKind, PartialLimiter, PartialState, Pending, PARTIAL_UPDATE_INTERVAL,
     };
     use crate::config::Provider;
     use crate::popup::PopupTab;
@@ -3446,5 +3478,17 @@ mod tests {
         assert!(!icon_ready(Some(now + Duration::from_millis(100)), now));
         assert!(icon_ready(Some(now), now));
         assert!(icon_ready(Some(now - Duration::from_millis(1)), now));
+    }
+
+    #[test]
+    fn partial_limiter_caps_updates_but_sends_the_first() {
+        let now = Instant::now();
+        let mut limiter = PartialLimiter::new();
+        assert!(limiter.should_send(now));
+        limiter.last_sent = Some(now);
+        assert!(!limiter.should_send(now + PARTIAL_UPDATE_INTERVAL - Duration::from_nanos(1)));
+        assert!(limiter.should_send(now + PARTIAL_UPDATE_INTERVAL));
+        limiter.failed = true;
+        assert!(!limiter.should_send(now + PARTIAL_UPDATE_INTERVAL * 2));
     }
 }

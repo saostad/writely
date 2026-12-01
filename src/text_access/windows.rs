@@ -1,5 +1,7 @@
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ops::Range;
 use std::sync::Once;
+use std::time::{Duration, Instant};
 
 use uiautomation::core::{UIAutomation, UIElement};
 use uiautomation::patterns::{UITextPattern, UIValuePattern};
@@ -35,6 +37,7 @@ pub(crate) struct PlatformHandle {
 }
 
 static COM_INIT: Once = Once::new();
+const CARET_CACHE_LIFETIME: Duration = Duration::from_secs(1);
 
 fn ensure_com() {
     COM_INIT.call_once(|| {
@@ -53,10 +56,83 @@ pub(crate) fn check_permission(_prompt: bool) -> Result<(), String> {
     Ok(())
 }
 
+thread_local! {
+    static UIA_CLIENT: OnceCell<IUIAutomation> = const { OnceCell::new() };
+    static UIA_AUTOMATION: OnceCell<UIAutomation> = const { OnceCell::new() };
+    static LAST_CARET: Cell<Option<(CaretInfo, Instant)>> = const { Cell::new(None) };
+    static LAST_FOCUSED: RefCell<Option<(UIElement, u32, Instant)>> =
+        const { RefCell::new(None) };
+}
+
 fn uia_client() -> Result<IUIAutomation, String> {
     ensure_com();
-    // SAFETY: creating the in-process UI Automation client takes no borrowed state.
-    unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL) }.map_err(read_error)
+    UIA_CLIENT.with(|client| {
+        match client.get() {
+            Some(existing) => Ok(existing.clone()),
+            None => {
+                // SAFETY: creating the in-process UI Automation client takes no borrowed state.
+                let created: IUIAutomation =
+                    unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL) }
+                        .map_err(read_error)?;
+                let _ = client.set(created.clone());
+                Ok(created)
+            }
+        }
+    })
+}
+
+fn uiautomation_client() -> Result<UIAutomation, String> {
+    ensure_com();
+    UIA_AUTOMATION.with(|client| match client.get() {
+        Some(existing) => Ok(existing.clone()),
+        None => {
+            let created = UIAutomation::new_direct().map_err(read_error)?;
+            let _ = client.set(created.clone());
+            Ok(created)
+        }
+    })
+}
+
+fn remember_caret(info: CaretInfo) -> CaretInfo {
+    LAST_CARET.with(|cached| cached.set(Some((info, Instant::now()))));
+    info
+}
+
+fn recent_caret(pid: u32) -> Option<CaretInfo> {
+    LAST_CARET.with(|cached| {
+        let (info, at) = cached.get()?;
+        (info.pid == pid && at.elapsed() <= CARET_CACHE_LIFETIME).then_some(info)
+    })
+}
+
+fn remember_focused(element: &IUIAutomationElement, pid: u32) {
+    LAST_FOCUSED.with(|cached| {
+        *cached.borrow_mut() = Some((UIElement::from(element), pid, Instant::now()));
+    });
+}
+
+fn recent_focused(pid: u32) -> Option<UIElement> {
+    LAST_FOCUSED.with(|cached| {
+        cached
+            .borrow()
+            .as_ref()
+            .and_then(|(element, cached_pid, at)| {
+                (*cached_pid == pid && at.elapsed() <= CARET_CACHE_LIFETIME)
+                    .then(|| element.clone())
+            })
+    })
+}
+
+fn foreground_pid() -> Option<u32> {
+    // SAFETY: querying the foreground window takes no borrowed state.
+    let window = unsafe { GetForegroundWindow() };
+    if window.is_invalid() {
+        return None;
+    }
+    let mut pid = 0;
+    // SAFETY: window is live and pid is writable.
+    let _thread = unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+    (pid != 0 && pid != std::process::id()).then_some(pid)
 }
 
 fn focused_uia_element(
@@ -381,8 +457,13 @@ fn document_text(element: &UIElement) -> Result<String, String> {
 }
 
 pub(crate) fn focused_field() -> Result<Option<FieldSnapshot>, String> {
-    let automation = UIAutomation::new().map_err(read_error)?;
-    let element = automation.get_focused_element().map_err(read_error)?;
+    let element = match foreground_pid().and_then(recent_focused) {
+        Some(element) => element,
+        None => {
+            let automation = uiautomation_client()?;
+            automation.get_focused_element().map_err(read_error)?
+        }
+    };
 
     let pid = element.get_process_id().map_err(read_error)?;
     if pid == std::process::id() {
@@ -454,9 +535,12 @@ pub(crate) fn focused_field() -> Result<Option<FieldSnapshot>, String> {
     // The caret rectangle comes from the foreground thread / UIA caret range
     // (no element-rectangle approximation). Unknown position means the icon
     // has nothing to anchor to.
-    let caret_rect = match caret_info()? {
+    let caret_rect = match recent_caret(pid) {
         Some(info) => info.caret_rect,
-        None => return Ok(None),
+        None => match caret_info()? {
+            Some(info) => info.caret_rect,
+            None => return Ok(None),
+        },
     };
 
     // Bounded reads are a later round on Windows; the snapshot covers the
@@ -487,14 +571,9 @@ pub(crate) fn caret_info() -> Result<Option<CaretInfo>, String> {
     // SAFETY: foreground is a live window and foreground_pid is writable.
     let foreground_thread =
         unsafe { GetWindowThreadProcessId(foreground, Some(&mut foreground_pid)) };
-    if foreground_pid == std::process::id() {
+    if foreground_pid == 0 || foreground_pid == std::process::id() {
         return Ok(None);
     }
-
-    let automation = uia_client()?;
-    let Some((element, pid)) = focused_uia_element(&automation)? else {
-        return Ok(None);
-    };
 
     // SAFETY: GUITHREADINFO is plain integers; cbSize is set before the call.
     let mut thread_info: GUITHREADINFO = unsafe { std::mem::zeroed() };
@@ -520,8 +599,8 @@ pub(crate) fn caret_info() -> Result<Option<CaretInfo>, String> {
         let mapped_bottom =
             unsafe { ClientToScreen(thread_info.hwndCaret, &mut bottom_right) }.as_bool();
         if mapped_top && mapped_bottom {
-            return Ok(Some(CaretInfo {
-                pid,
+            let info = CaretInfo {
+                pid: foreground_pid,
                 caret_rect: CaretRect {
                     x: top_left.x as f64,
                     y: top_left.y as f64,
@@ -529,9 +608,19 @@ pub(crate) fn caret_info() -> Result<Option<CaretInfo>, String> {
                     height: (bottom_right.y - top_left.y).max(0) as f64,
                     physical: true,
                 },
-            }));
+            };
+            return Ok(Some(remember_caret(info)));
         }
     }
+
+    // No native caret: now pay for a UI Automation round trip. Most standard
+    // Win32 controls return above, keeping ordinary typing and mouse movement
+    // free of COM work.
+    let automation = uia_client()?;
+    let Some((element, pid)) = focused_uia_element(&automation)? else {
+        return Ok(None);
+    };
+    remember_focused(&element, pid);
     // MSAA caret: Chrome and VS Code expose no system or UIA caret, but
     // their caret is reachable as OBJID_CARET. A failure here only means
     // "try UIA next"; the UIA result (or its error) decides the outcome.
@@ -541,9 +630,9 @@ pub(crate) fn caret_info() -> Result<Option<CaretInfo>, String> {
         foreground
     };
     if let Ok(Some(info)) = msaa_caret_rect(msaa_hwnd, pid) {
-        return Ok(Some(info));
+        return Ok(Some(remember_caret(info)));
     }
-    uia_caret_rect(&element, pid)
+    uia_caret_rect(&element, pid).map(|info| info.map(remember_caret))
 }
 
 /// Whether the currently focused element is a secure (password) field.
@@ -580,7 +669,7 @@ pub(crate) fn focused_is_secure() -> bool {
 /// selection joined with `\n`. `Ok(None)` when the element has no
 /// TextPattern (e.g. Warp); `Ok(Some(""))` when nothing is selected.
 pub(crate) fn terminal_selection_text() -> Result<Option<String>, String> {
-    let automation = UIAutomation::new().map_err(|error| error.to_string())?;
+    let automation = uiautomation_client().map_err(|error| error.to_string())?;
     let element = automation
         .get_focused_element()
         .map_err(|error| error.to_string())?;
@@ -601,7 +690,7 @@ pub(crate) fn terminal_selection_text() -> Result<Option<String>, String> {
 /// belongs to another app, is a password field, is in an app whose UIA
 /// selection isn't trusted, has no TextPattern, or has nothing selected.
 pub(crate) fn uia_selection_text(pid: u32) -> Result<Option<String>, String> {
-    let automation = UIAutomation::new().map_err(read_error)?;
+    let automation = uiautomation_client()?;
     let element = automation.get_focused_element().map_err(read_error)?;
     if element.get_process_id().map_err(read_error)? != pid {
         return Ok(None);

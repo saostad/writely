@@ -184,7 +184,7 @@ fn on_check() {
             // The key lives only in this thread's request; it is never
             // logged or put in an error.
             let partial_proxy = worker_proxy.clone();
-            let mut partial_failed = false;
+            let mut partials = crate::PartialLimiter::new();
             let result = crate::providers::suggest_stream(
                 &app_settings,
                 key.as_deref(),
@@ -192,7 +192,7 @@ fn on_check() {
                 &mut |text| {
                     crate::send_partial(
                         &partial_proxy,
-                        &mut partial_failed,
+                        &mut partials,
                         my_generation,
                         crate::PartialKind::TextCheck,
                         text,

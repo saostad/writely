@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -39,16 +40,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, GetClientRect,
-    GetForegroundWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsWindow, KillTimer,
-    RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW,
-    ShowWindow, TrackPopupMenuEx, BN_CLICKED, BS_DEFPUSHBUTTON, BS_OWNERDRAW, BS_PUSHBUTTON,
-    CS_DROPSHADOW, CW_USEDEFAULT, ES_AUTOVSCROLL, ES_MULTILINE, HMENU, HWND_TOPMOST, MA_NOACTIVATE,
-    MENU_ITEM_FLAGS, MF_CHECKED, MF_DISABLED, MF_SEPARATOR, NONCLIENTMETRICSW,
-    SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, TPM_LEFTALIGN,
-    TPM_NONOTIFY, TPM_RETURNCMD, TPM_TOPALIGN, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_COMMAND,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_KEYDOWN, WM_MOUSEACTIVATE, WM_NOTIFY, WM_PAINT,
-    WM_SETFONT, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
+    GetForegroundWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsWindow,
+    IsWindowVisible, KillTimer, RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer,
+    SetWindowPos, SetWindowTextW, ShowWindow, TrackPopupMenuEx, BN_CLICKED, BS_DEFPUSHBUTTON,
+    BS_OWNERDRAW, BS_PUSHBUTTON, CS_DROPSHADOW, CW_USEDEFAULT, ES_AUTOVSCROLL, ES_MULTILINE, HMENU,
+    HWND_TOPMOST, MA_NOACTIVATE, MENU_ITEM_FLAGS, MF_CHECKED, MF_DISABLED, MF_SEPARATOR,
+    NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE,
+    TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_TOPALIGN, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_CHAR, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_KEYDOWN, WM_MOUSEACTIVATE,
+    WM_NOTIFY, WM_PAINT, WM_SETFONT, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use crate::providers::RewriteStyle;
@@ -132,6 +133,10 @@ struct PopupState {
     // The paint state the window was last painted (or queued to paint) with.
     painted: PaintState,
     visible: bool,
+    /// Cached plain RichEdit content, cleared whenever a styled diff is drawn.
+    plain_body: Option<(String, bool)>,
+    /// Last physical geometry applied to each child control.
+    child_layouts: HashMap<isize, (i32, i32, i32, i32)>,
     // Physical y of the footer separator, or -1 when there is no footer.
     footer_y: i32,
 }
@@ -270,9 +275,7 @@ fn effective_primary_label() -> String {
 // Applies the primary label to the Replace button, logging a failure.
 fn apply_primary_label(replace: HWND) {
     let label = effective_primary_label();
-    let value = wide(&label);
-    // SAFETY: replace is a live child window on this thread.
-    if let Err(error) = unsafe { SetWindowTextW(replace, PCWSTR(value.as_ptr())) } {
+    if let Err(error) = set_window_text(replace, &label) {
         eprintln!("Writely: could not update the suggestion popup: {error}");
     }
 }
@@ -296,9 +299,7 @@ pub fn set_copy_feedback(copied: bool) {
         } else {
             icon
         };
-        let value = wide(label);
-        // SAFETY: copy is a live child window on this thread.
-        if let Err(error) = unsafe { SetWindowTextW(popup.copy, PCWSTR(value.as_ptr())) } {
+        if let Err(error) = set_window_text(popup.copy, label) {
             eprintln!("Writely: could not update the suggestion popup: {error}");
         }
         if popup.tooltip.0.is_null() {
@@ -331,8 +332,34 @@ pub fn init(proxy: EventLoopProxy<UserEvent>) {
     }
 }
 
+/// Creates and caches the native controls during an idle moment so the first
+/// icon click does not pay RichEdit/window creation latency.
+pub fn warm_up() {
+    let _ = ensure_window();
+}
+
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Updates a native control only when its text really changed. Streamed
+/// partials repeat most captions, and avoiding Win32's repaint path for those
+/// strings removes a meaningful amount of UI-thread work.
+fn set_window_text(window: HWND, text: &str) -> Result<(), windows::core::Error> {
+    let encoded = wide(text);
+    // SAFETY: window is a live control and the length query takes no borrowed
+    // state. A matching-length buffer is used only by GetWindowTextW below.
+    let length = unsafe { GetWindowTextLengthW(window) };
+    if length >= 0 && length as usize + 1 == encoded.len() {
+        let mut current = vec![0u16; encoded.len()];
+        // SAFETY: current is writable and sized exactly for length + NUL.
+        let copied = unsafe { GetWindowTextW(window, &mut current) } as usize;
+        if copied == length as usize && current[..copied] == encoded[..copied] {
+            return Ok(());
+        }
+    }
+    // SAFETY: window is live and encoded is NUL-terminated for this call.
+    unsafe { SetWindowTextW(window, PCWSTR(encoded.as_ptr())) }
 }
 
 // Scales a logical (96 DPI) value to physical pixels at `dpi`.
@@ -1346,6 +1373,8 @@ fn ensure_window() -> Option<HWND> {
             error: false,
             painted: PaintState::default(),
             visible: false,
+            plain_body: None,
+            child_layouts: HashMap::new(),
             footer_y: -1,
         });
     });
@@ -1354,23 +1383,50 @@ fn ensure_window() -> Option<HWND> {
 
 // Positions a child from a logical rect, logging a failure the user would see.
 fn set_child_pos(child: HWND, x: i32, y: i32, width: i32, height: i32, dpi: u32) {
+    let geometry = (
+        scale(x, dpi),
+        scale(y, dpi),
+        scale(width, dpi),
+        scale(height, dpi),
+    );
+    let key = child.0 as isize;
+    let unchanged = STATE.with(|state| {
+        state
+            .borrow()
+            .as_ref()
+            .and_then(|popup| popup.child_layouts.get(&key))
+            .is_some_and(|cached| *cached == geometry)
+    });
+    if unchanged {
+        return;
+    }
     // SAFETY: child is a live child window on this thread.
     if let Err(error) = unsafe {
         SetWindowPos(
             child,
             None,
-            scale(x, dpi),
-            scale(y, dpi),
-            scale(width, dpi),
-            scale(height, dpi),
+            geometry.0,
+            geometry.1,
+            geometry.2,
+            geometry.3,
             SWP_NOACTIVATE,
         )
     } {
         eprintln!("Writely: could not position a popup control: {error}");
+        return;
     }
+    STATE.with(|state| {
+        if let Some(popup) = state.borrow_mut().as_mut() {
+            popup.child_layouts.insert(key, geometry);
+        }
+    });
 }
 
 fn show_child(child: HWND, show: bool) {
+    // SAFETY: child is a live child window.
+    if unsafe { IsWindowVisible(child) }.as_bool() == show {
+        return;
+    }
     // SAFETY: child is a live child window; ShowWindow reports the previous
     // visibility, not success.
     let _previously_visible =
@@ -1380,6 +1436,17 @@ fn show_child(child: HWND, show: bool) {
 // Sets the body's plain text and colour, returning false when the text
 // could not be set.
 fn set_plain_text(body: HWND, text: &str, is_error: bool) -> bool {
+    let unchanged = STATE.with(|state| {
+        state.borrow().as_ref().is_some_and(|popup| {
+            popup
+                .plain_body
+                .as_ref()
+                .is_some_and(|(cached, cached_error)| cached == text && *cached_error == is_error)
+        })
+    });
+    if unchanged {
+        return true;
+    }
     let value = wide(text);
     // SAFETY: body is a live RichEdit child window.
     if let Err(error) = unsafe { SetWindowTextW(body, PCWSTR(value.as_ptr())) } {
@@ -1387,6 +1454,11 @@ fn set_plain_text(body: HWND, text: &str, is_error: bool) -> bool {
         return false;
     }
     set_text_colour(body, is_error);
+    STATE.with(|state| {
+        if let Some(popup) = state.borrow_mut().as_mut() {
+            popup.plain_body = Some((text.to_string(), is_error));
+        }
+    });
     true
 }
 
@@ -1651,24 +1723,47 @@ fn note_box_height(text: &str) -> i32 {
 }
 
 fn start_spinner(window: HWND) {
-    STATE.with(|state| {
+    let started = STATE.with(|state| {
         if let Some(popup) = state.borrow_mut().as_mut() {
+            if popup.loading {
+                return false;
+            }
             popup.loading = true;
             popup.spinner_step = 0;
+            true
+        } else {
+            false
         }
     });
+    if !started {
+        return;
+    }
     // SAFETY: window is a live popup window on this thread.
     if unsafe { SetTimer(Some(window), SPINNER_TIMER_ID, 50, None) } == 0 {
         eprintln!("Writely: could not start the popup spinner.");
+        STATE.with(|state| {
+            if let Some(popup) = state.borrow_mut().as_mut() {
+                popup.loading = false;
+            }
+        });
     }
 }
 
 fn stop_spinner(window: HWND) {
-    STATE.with(|state| {
+    let stopped = STATE.with(|state| {
         if let Some(popup) = state.borrow_mut().as_mut() {
+            if !popup.loading {
+                return false;
+            }
             popup.loading = false;
+            true
+        } else {
+            false
         }
     });
+    if !stopped {
+        return;
+    }
     // SAFETY: window is a live popup window on this thread.
     let _stopped = unsafe { KillTimer(Some(window), SPINNER_TIMER_ID) };
 }
@@ -1697,6 +1792,11 @@ fn diff_runs(original: &str, suggestion: &str) -> Vec<(String, DiffStyle)> {
 // Sets the body to the styled word diff, returning false when the text
 // could not be set.
 fn set_diff_text(body: HWND, original: &str, suggestion: &str) -> bool {
+    STATE.with(|state| {
+        if let Some(popup) = state.borrow_mut().as_mut() {
+            popup.plain_body = None;
+        }
+    });
     let runs = diff_runs(original, suggestion);
     let display: String = runs.iter().map(|(text, _)| text.as_str()).collect();
     let value = wide(&display);
@@ -1926,7 +2026,6 @@ pub fn show_tabbed(selected: PopupTab, content: TabContent, caret: &CaretRect) {
     };
     let dpi = dpi_for_anchor(caret);
     refresh_fonts(dpi);
-    stop_spinner(window);
     give_back_input_focus(window);
     apply_primary_label(replace);
     // The input box hid the body; show it again, and hide the input controls.
@@ -1935,9 +2034,8 @@ pub fn show_tabbed(selected: PopupTab, content: TabContent, caret: &CaretRect) {
     show_child(hint, false);
     show_child(edit, false);
     show_child(submit, false);
-    let caption = wide(&format!("{} \u{25be}", tab_label(selected)));
-    // SAFETY: style is a live child window on this thread.
-    if let Err(error) = unsafe { SetWindowTextW(style, PCWSTR(caption.as_ptr())) } {
+    let caption = format!("{} \u{25be}", tab_label(selected));
+    if let Err(error) = set_window_text(style, &caption) {
         eprintln!("Writely: could not update the suggestion popup: {error}");
         return;
     }
@@ -1980,6 +2078,11 @@ pub fn show_tabbed(selected: PopupTab, content: TabContent, caret: &CaretRect) {
                 };
             }
         });
+    }
+    if loading {
+        start_spinner(window);
+    } else {
+        stop_spinner(window);
     }
     let body_height = measure_body_height(body, dpi);
     let card_height = HEADER_HEIGHT + body_height + FOOTER_HEIGHT;
@@ -2043,15 +2146,12 @@ pub fn show_tabbed(selected: PopupTab, content: TabContent, caret: &CaretRect) {
             popup.error = is_error;
         }
     });
-    if show_card(
+    show_card(
         window,
         caret,
         scale(CARD_WIDTH, dpi),
         scale(card_height, dpi),
-    ) && loading
-    {
-        start_spinner(window);
-    }
+    );
 }
 
 /// Shows the popup with an editable text box: `prefill` as its text and the
@@ -2097,9 +2197,7 @@ pub fn show_input(kind: InputKind, prefill: &str, note: Option<&str>, caret: &Ca
     show_child(body, false);
     let note_box = match note {
         Some(text) => {
-            let value = wide(text);
-            // SAFETY: note_static is a live child window on this thread.
-            if let Err(error) = unsafe { SetWindowTextW(note_static, PCWSTR(value.as_ptr())) } {
+            if let Err(error) = set_window_text(note_static, text) {
                 eprintln!("Writely: could not update the suggestion popup: {error}");
                 return;
             }
@@ -2108,9 +2206,7 @@ pub fn show_input(kind: InputKind, prefill: &str, note: Option<&str>, caret: &Ca
             note_box_height(text)
         }
         None => {
-            let value = wide(hint_text);
-            // SAFETY: hint is a live child window on this thread.
-            if let Err(error) = unsafe { SetWindowTextW(hint, PCWSTR(value.as_ptr())) } {
+            if let Err(error) = set_window_text(hint, hint_text) {
                 eprintln!("Writely: could not update the suggestion popup: {error}");
                 return;
             }
@@ -2119,22 +2215,17 @@ pub fn show_input(kind: InputKind, prefill: &str, note: Option<&str>, caret: &Ca
             note_box_height(hint_text)
         }
     };
-    let value = wide(prefill);
-    // SAFETY: edit is a live EDIT control on this thread.
-    if let Err(error) = unsafe { SetWindowTextW(edit, PCWSTR(value.as_ptr())) } {
+    if let Err(error) = set_window_text(edit, prefill) {
         eprintln!("Writely: could not update the suggestion popup: {error}");
         return;
     }
-    let caption = wide(button_title);
-    // SAFETY: submit is a live child window on this thread.
-    if let Err(error) = unsafe { SetWindowTextW(submit, PCWSTR(caption.as_ptr())) } {
+    if let Err(error) = set_window_text(submit, button_title) {
         eprintln!("Writely: could not update the suggestion popup: {error}");
         return;
     }
     if kind == InputKind::Change {
-        let caption = wide(&format!("{} \u{25be}", tab_label(PopupTab::Custom)));
-        // SAFETY: style is a live child window on this thread.
-        if let Err(error) = unsafe { SetWindowTextW(style, PCWSTR(caption.as_ptr())) } {
+        let caption = format!("{} \u{25be}", tab_label(PopupTab::Custom));
+        if let Err(error) = set_window_text(style, &caption) {
             eprintln!("Writely: could not update the suggestion popup: {error}");
             return;
         }
@@ -2248,9 +2339,8 @@ pub fn set_draft_mode(draft: bool) {
             return;
         };
         apply_primary_label(popup.replace);
-        let caption = wide(&format!("{} \u{25be}", tab_label(popup.selected)));
-        // SAFETY: style is a live child window on this thread.
-        if let Err(error) = unsafe { SetWindowTextW(popup.style, PCWSTR(caption.as_ptr())) } {
+        let caption = format!("{} \u{25be}", tab_label(popup.selected));
+        if let Err(error) = set_window_text(popup.style, &caption) {
             eprintln!("Writely: could not update the suggestion popup: {error}");
         }
     });

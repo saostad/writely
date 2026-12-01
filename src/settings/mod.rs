@@ -5,6 +5,9 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
 const SERVICE: &str = "writely";
 const USER: &str = "gemini-api-key";
 const TOGETHER_USER: &str = "together-api-key";
@@ -38,6 +41,53 @@ static PERMISSION_MESSAGE: std::sync::Mutex<Option<String>> = std::sync::Mutex::
 static HOTKEY_MESSAGE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static AUTOSTART_MESSAGE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static PROVIDER_MESSAGE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+#[derive(Clone)]
+struct CachedApiKey {
+    value: Option<String>,
+    loaded_at: Instant,
+}
+
+static API_KEY_CACHE: Mutex<[Option<CachedApiKey>; 2]> = Mutex::new([None, None]);
+const API_KEY_CACHE_TTL: Duration = Duration::from_secs(30);
+
+fn lock_api_key_cache() -> MutexGuard<'static, [Option<CachedApiKey>; 2]> {
+    match API_KEY_CACHE.lock() {
+        Ok(cache) => cache,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn api_key_cache_slot(provider: crate::config::Provider) -> Option<usize> {
+    match provider {
+        crate::config::Provider::Gemini => Some(0),
+        crate::config::Provider::Together => Some(1),
+        crate::config::Provider::Ollama | crate::config::Provider::Local => None,
+    }
+}
+
+fn cached_api_key(provider: crate::config::Provider) -> Option<Option<String>> {
+    let slot = api_key_cache_slot(provider)?;
+    let cache = lock_api_key_cache();
+    cache[slot].as_ref().and_then(|entry| {
+        (entry.loaded_at.elapsed() <= API_KEY_CACHE_TTL).then(|| entry.value.clone())
+    })
+}
+
+fn store_cached_api_key(provider: crate::config::Provider, value: Option<String>) {
+    if let Some(slot) = api_key_cache_slot(provider) {
+        lock_api_key_cache()[slot] = Some(CachedApiKey {
+            value,
+            loaded_at: Instant::now(),
+        });
+    }
+}
+
+fn invalidate_cached_api_key(provider: crate::config::Provider) {
+    if let Some(slot) = api_key_cache_slot(provider) {
+        lock_api_key_cache()[slot] = None;
+    }
+}
 
 pub fn set_autostart_message(message: Option<String>) {
     match AUTOSTART_MESSAGE.lock() {
@@ -135,15 +185,20 @@ pub fn load_api_key_for(provider: crate::config::Provider) -> Result<Option<Stri
     if keychain_user_for(provider).is_none() {
         return Ok(None);
     }
+    if let Some(cached) = cached_api_key(provider) {
+        return Ok(cached);
+    }
     let entry = keyring_entry_for(provider)
         .map_err(|e| format!("Could not read the key from the system keychain: {e}"))?;
-    match entry.get_password() {
+    let value = match entry.get_password() {
         Ok(key) => Ok(Some(key)),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(format!(
             "Could not read the key from the system keychain: {e}"
         )),
-    }
+    }?;
+    store_cached_api_key(provider, value.clone());
+    Ok(value)
 }
 
 /// Saves the API key for the selected provider. Ollama has no key (a no-op).
@@ -156,7 +211,9 @@ pub fn save_api_key_for(provider: crate::config::Provider, key: &str) -> Result<
         .map_err(|e| format!("Could not save the key to the system keychain: {e}"))?;
     entry
         .set_password(&trimmed)
-        .map_err(|e| format!("Could not save the key to the system keychain: {e}"))
+        .map_err(|e| format!("Could not save the key to the system keychain: {e}"))?;
+    store_cached_api_key(provider, Some(trimmed));
+    Ok(())
 }
 
 /// Removes the selected provider's key. Ollama has no key (a no-op).
@@ -172,7 +229,9 @@ pub fn remove_api_key_for(provider: crate::config::Provider) -> Result<(), Strin
         Err(e) => Err(format!(
             "Could not remove the key from the system keychain: {e}"
         )),
-    }
+    }?;
+    invalidate_cached_api_key(provider);
+    Ok(())
 }
 
 pub fn has_api_key_for(provider: crate::config::Provider) -> Result<bool, String> {

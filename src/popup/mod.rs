@@ -32,6 +32,13 @@ pub fn init(proxy: EventLoopProxy<UserEvent>) {
     }
 }
 
+/// Prepares expensive platform UI state while Writely is idle. Non-Windows
+/// platforms have no additional warm-up step today.
+pub fn warm_up() {
+    #[cfg(target_os = "windows")]
+    windows::warm_up();
+}
+
 /// Shows the popup near the caret rectangle (top-left screen coords).
 /// `is_error` renders the text in red; `show_button` shows Replace.
 pub fn show_message(text: &str, is_error: bool, show_button: bool, caret: &CaretRect) {

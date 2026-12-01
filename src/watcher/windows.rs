@@ -14,21 +14,22 @@ use crate::UserEvent;
 
 static PROXY: OnceLock<EventLoopProxy<UserEvent>> = OnceLock::new();
 static PENDING: AtomicBool = AtomicBool::new(false);
+static FOREGROUND_DIRTY: AtomicBool = AtomicBool::new(true);
 
 fn flag_caret_changed() {
-    if !PENDING.swap(true, Ordering::SeqCst) {
+    if !PENDING.swap(true, Ordering::AcqRel) {
         if let Some(proxy) = PROXY.get() {
             if proxy.send_event(UserEvent::CaretChanged).is_err() {
-                PENDING.store(false, Ordering::SeqCst);
+                PENDING.store(false, Ordering::Release);
             }
         } else {
-            PENDING.store(false, Ordering::SeqCst);
+            PENDING.store(false, Ordering::Release);
         }
     }
 }
 
 pub fn clear_pending() {
-    PENDING.store(false, Ordering::SeqCst);
+    PENDING.store(false, Ordering::Release);
 }
 
 // SAFETY: the hook, window and object/child ids are provided by the system for
@@ -43,7 +44,11 @@ unsafe extern "system" fn win_event_callback(
     _time: u32,
 ) {
     match event {
-        EVENT_SYSTEM_FOREGROUND | EVENT_OBJECT_FOCUS | EVENT_OBJECT_VALUECHANGE => {
+        EVENT_SYSTEM_FOREGROUND => {
+            FOREGROUND_DIRTY.store(true, Ordering::Release);
+            flag_caret_changed();
+        }
+        EVENT_OBJECT_FOCUS | EVENT_OBJECT_VALUECHANGE => {
             flag_caret_changed();
         }
         EVENT_OBJECT_LOCATIONCHANGE if id_object == OBJID_CARET.0 => {
@@ -118,6 +123,7 @@ impl WatcherInner {
             hooked_pid: 0,
         };
         inner.rehook();
+        FOREGROUND_DIRTY.store(false, Ordering::Release);
         Ok(inner)
     }
 
@@ -163,8 +169,12 @@ impl WatcherInner {
 
     pub fn handle_caret_changed(&mut self) {
         clear_pending();
-        // The foreground app may have changed: re-follow it.
-        self.rehook();
+        // Focus, value and caret events are often produced for every
+        // keystroke. A foreground query and hook comparison are only needed
+        // after an actual foreground event.
+        if FOREGROUND_DIRTY.swap(false, Ordering::AcqRel) {
+            self.rehook();
+        }
     }
 }
 

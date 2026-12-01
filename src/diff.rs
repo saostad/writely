@@ -57,16 +57,43 @@ pub fn tokenize(text: &str) -> Vec<String> {
 pub fn diff_words(old: &str, new: &str) -> Vec<DiffOp> {
     let a = tokenize(old);
     let b = tokenize(new);
-    let n = a.len();
-    let m = b.len();
-    // LCS length table.
-    let mut table = vec![vec![0u32; m + 1]; n + 1];
+    if a == b {
+        return if old.is_empty() {
+            Vec::new()
+        } else {
+            vec![DiffOp::Equal(old.to_string())]
+        };
+    }
+
+    // Trim the stable edges before building the quadratic LCS table. Grammar
+    // corrections normally change one small span in otherwise-identical text,
+    // turning the common case from O(n*m) into almost constant work.
+    let prefix = a
+        .iter()
+        .zip(&b)
+        .take_while(|(left, right)| left == right)
+        .count();
+    let max_suffix = a.len().min(b.len()).saturating_sub(prefix);
+    let suffix = a
+        .iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take(max_suffix)
+        .take_while(|(left, right)| left == right)
+        .count();
+    let a_mid = &a[prefix..a.len() - suffix];
+    let b_mid = &b[prefix..b.len() - suffix];
+    let n = a_mid.len();
+    let m = b_mid.len();
+    let width = m + 1;
+    let mut table = vec![0u32; (n + 1) * width];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
-            table[i][j] = if a[i] == b[j] {
-                table[i + 1][j + 1] + 1
+            let index = i * width + j;
+            table[index] = if a_mid[i] == b_mid[j] {
+                table[(i + 1) * width + j + 1] + 1
             } else {
-                table[i + 1][j].max(table[i][j + 1])
+                table[(i + 1) * width + j].max(table[i * width + j + 1])
             };
         }
     }
@@ -74,25 +101,31 @@ pub fn diff_words(old: &str, new: &str) -> Vec<DiffOp> {
     let mut token_ops: Vec<(u8, String)> = Vec::new();
     let (mut i, mut j) = (0usize, 0usize);
     while i < n && j < m {
-        if a[i] == b[j] {
-            token_ops.push((0, a[i].clone()));
+        if a_mid[i] == b_mid[j] {
+            token_ops.push((0, a_mid[i].clone()));
             i += 1;
             j += 1;
-        } else if table[i + 1][j] >= table[i][j + 1] {
-            token_ops.push((1, a[i].clone()));
+        } else if table[(i + 1) * width + j] >= table[i * width + j + 1] {
+            token_ops.push((1, a_mid[i].clone()));
             i += 1;
         } else {
-            token_ops.push((2, b[j].clone()));
+            token_ops.push((2, b_mid[j].clone()));
             j += 1;
         }
     }
     while i < n {
-        token_ops.push((1, a[i].clone()));
+        token_ops.push((1, a_mid[i].clone()));
         i += 1;
     }
     while j < m {
-        token_ops.push((2, b[j].clone()));
+        token_ops.push((2, b_mid[j].clone()));
         j += 1;
+    }
+    if prefix > 0 {
+        token_ops.insert(0, (0, a[..prefix].concat()));
+    }
+    if suffix > 0 {
+        token_ops.push((0, a[a.len() - suffix..].concat()));
     }
     // Merge adjacent ops of the same kind.
     let mut ops: Vec<DiffOp> = Vec::new();
@@ -129,6 +162,21 @@ mod tests {
     fn identical_text_is_all_equal() {
         let ops = diff_words("Today is a good day.", "Today is a good day.");
         assert_eq!(ops, vec![DiffOp::Equal("Today is a good day.".to_string())]);
+    }
+
+    #[test]
+    fn large_shared_edges_diff_only_the_middle() {
+        let old = format!("{}are {}.", "word ".repeat(900), "again ".repeat(900));
+        let new = format!("{}is {}.", "word ".repeat(900), "again ".repeat(900));
+        assert_eq!(
+            diff_words(&old, &new),
+            vec![
+                DiffOp::Equal("word ".repeat(900)),
+                DiffOp::Delete("are".to_string()),
+                DiffOp::Insert("is".to_string()),
+                DiffOp::Equal(format!(" {}.", "again ".repeat(900)))
+            ]
+        );
     }
 
     #[test]

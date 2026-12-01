@@ -12,6 +12,7 @@
 //! cloud sync and clipboard monitors skip it. The user's text is never
 //! written to logs.
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use windows::core::PCWSTR;
@@ -553,8 +554,42 @@ pub fn copy_suggestion(text: &str) -> Result<(), String> {
     set_format(CF_UNICODETEXT_FORMAT, &bytes)
 }
 
+fn schedule_clipboard_restore(saved: Vec<SavedFormat>, our_sequence: u32) {
+    let saved = Arc::new(Mutex::new(Some(saved)));
+    let thread_saved = Arc::clone(&saved);
+    match std::thread::Builder::new()
+        .name("writely-clipboard-restore".to_string())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_millis(PASTE_WAIT_MS));
+            let saved = match thread_saved.lock() {
+                Ok(mut slot) => slot.take(),
+                Err(poisoned) => poisoned.into_inner().take(),
+            };
+            if let Some(saved) = saved {
+                restore_if_unchanged(&saved, our_sequence);
+            }
+        }) {
+        Ok(_) => {}
+        Err(error) => {
+            // The paste already succeeded. Preserve the old reliability when a
+            // background thread cannot be created, even though this rare
+            // fallback briefly blocks the caller.
+            eprintln!("Writely: could not defer clipboard restoration; restoring it here: {error}");
+            std::thread::sleep(Duration::from_millis(PASTE_WAIT_MS));
+            let saved = match saved.lock() {
+                Ok(mut slot) => slot.take(),
+                Err(poisoned) => poisoned.into_inner().take(),
+            };
+            if let Some(saved) = saved {
+                restore_if_unchanged(&saved, our_sequence);
+            }
+        }
+    }
+}
+
 /// Pastes `suggestion` into the app `pid` via Ctrl+V, then restores the
-/// saved clipboard only when nothing else changed it. The suggestion is
+/// saved clipboard only when nothing else changed it. Restoration is delayed
+/// off the UI thread so Replace returns immediately. The suggestion is
 /// marked so Windows clipboard history and cloud sync skip it.
 pub fn paste_suggestion(pid: u32, suggestion: &str) -> Result<(), String> {
     check_foreground(pid, "paste")?;
@@ -597,8 +632,7 @@ pub fn paste_suggestion(pid: u32, suggestion: &str) -> Result<(), String> {
         restore_if_unchanged(&saved, our_sequence);
         return Err(format!("Could not paste the suggestion: {error}"));
     }
-    std::thread::sleep(Duration::from_millis(PASTE_WAIT_MS));
-    restore_if_unchanged(&saved, our_sequence);
+    schedule_clipboard_restore(saved, our_sequence);
     Ok(())
 }
 
