@@ -79,6 +79,20 @@ jobs:
       - name: Install cargo-packager
         shell: bash
         run: cargo install cargo-packager --locked --version "^0.11"
+      # cargo-packager saves its AppImage tools with mode 0764, and the current
+      # appimagetool refuses an AppRun that others can't execute. It skips
+      # files that already exist, so put them there first with mode 0755.
+      - name: Pre-fetch AppImage tools
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$HOME/.cache/.cargo-packager/AppImage"
+          mkdir -p "$dir"
+          fetch() { curl -fsSL --retry 3 -o "$dir/$1" "$2"; chmod 0755 "$dir/$1"; }
+          fetch AppRun-x86_64 https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          fetch linuxdeploy-x86_64.AppImage https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy/linuxdeploy-x86_64.AppImage
+          fetch linuxdeploy-plugin-appimage.AppImage https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage
       - name: Package
         shell: bash
         run: cargo packager --release --formats ${{ matrix.formats }} --target ${{ matrix.target }}
