@@ -150,6 +150,8 @@ pub enum LocalModelId {
     Qwen35_0_8B,
     #[serde(rename = "qwen3.5-2b")]
     Qwen35_2B,
+    #[serde(rename = "lfm3-1.7b")]
+    Lfm3_1_7B,
 }
 
 impl LocalModelId {
@@ -157,6 +159,7 @@ impl LocalModelId {
         match self {
             LocalModelId::Qwen35_0_8B => "qwen3.5-0.8b",
             LocalModelId::Qwen35_2B => "qwen3.5-2b",
+            LocalModelId::Lfm3_1_7B => "lfm3-1.7b",
         }
     }
 }
@@ -424,6 +427,7 @@ mod tests {
         assert_eq!(s.model_for(Provider::Local), "qwen3.5-2b");
         assert_eq!(LocalModelId::Qwen35_0_8B.as_str(), "qwen3.5-0.8b");
         assert_eq!(LocalModelId::Qwen35_2B.as_str(), "qwen3.5-2b");
+        assert_eq!(LocalModelId::Lfm3_1_7B.as_str(), "lfm3-1.7b");
         // set_model for Local is a no-op.
         s.set_model(Provider::Local, "something-else");
         assert_eq!(s.model_for(Provider::Local), "qwen3.5-2b");
@@ -603,6 +607,18 @@ mod tests {
         let parsed: AppSettings =
             serde_json::from_str(r#"{"local_model":"qwen3.5-0.8b"}"#).expect("parse");
         assert_eq!(parsed.local_model, LocalModelId::Qwen35_0_8B);
+    }
+
+    #[test]
+    fn local_model_round_trip_lfm3() {
+        let s = AppSettings {
+            local_model: LocalModelId::Lfm3_1_7B,
+            ..AppSettings::default()
+        };
+        let json = serde_json::to_string(&s).expect("serialize");
+        assert!(json.contains(r#""local_model":"lfm3-1.7b""#));
+        let back: AppSettings = serde_json::from_str(&json).expect("parse");
+        assert_eq!(back.local_model, LocalModelId::Lfm3_1_7B);
     }
 
     #[test]

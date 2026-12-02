@@ -13,6 +13,7 @@ mod popup;
 mod providers;
 mod settings;
 mod text_access;
+mod toast;
 mod watcher;
 
 use std::ops::Range;
@@ -2624,6 +2625,7 @@ fn main() {
 
                 match builder.build() {
                     Ok(icon) => {
+                        toast::set_tray(icon.clone());
                         tray_icon = Some(icon);
                     }
                     Err(error) => {

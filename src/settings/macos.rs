@@ -58,6 +58,7 @@ fn effort_at(index: isize) -> Effort {
 fn local_model_at(index: isize) -> LocalModelId {
     match index {
         1 => LocalModelId::Qwen35_2B,
+        2 => LocalModelId::Lfm3_1_7B,
         _ => LocalModelId::Qwen35_0_8B,
     }
 }
@@ -66,6 +67,7 @@ fn local_model_index(model: LocalModelId) -> isize {
     match model {
         LocalModelId::Qwen35_0_8B => 0,
         LocalModelId::Qwen35_2B => 1,
+        LocalModelId::Lfm3_1_7B => 2,
     }
 }
 
@@ -1131,6 +1133,14 @@ define_class!(
         #[unsafe(method(localModelChanged:))]
         fn local_model_changed(&self, _sender: Option<&AnyObject>) {
             render_local();
+            let selected = STATE.with(|state| {
+                state.borrow().as_ref().map(|window_state| {
+                    local_model_at(window_state.local_model_popup.indexOfSelectedItem())
+                })
+            });
+            if let Some(selected) = selected {
+                crate::toast::show_for_model(selected);
+            }
         }
 
         #[unsafe(method(advancedToggled:))]
@@ -1155,6 +1165,7 @@ define_class!(
                 return;
             }
             render_local();
+            crate::toast::show_for_model(selected);
         }
 
         #[unsafe(method(cancelDownloadClicked:))]

@@ -32,10 +32,26 @@ static MODEL_2B: ModelFile = ModelFile {
     server_args: &["--spec-type", "draft-mtp"],
 };
 
+// Liquid AI's quantization-aware (QAD) 4-bit build, from the GGUF repo
+// revision of 2026-11-03 (weights unchanged since the 2026-10-27 release).
+// Needs llama.cpp b11960 or newer. The model card's --top-k 50
+// --repeat-penalty 1.1 gave byte-identical corrections at Writely's
+// temperature 0, so no extra server args.
+static MODEL_LFM3: ModelFile = ModelFile {
+    id: LocalModelId::Lfm3_1_7B,
+    label: "LFM3 1.7B — Liquid AI, for testing",
+    file_name: "LFM3-1.7B-QAD-Q4_0.gguf",
+    url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/cd0c74c575b5c416f3011b5b4c298077f26ca8c2/LFM3-1.7B-QAD-Q4_0.gguf",
+    sha256: "43a7d09a0e9cba91b63eb7052488b9564569bddfd65754d2e426465e572a7452",
+    size: 1049615680,
+    server_args: &[],
+};
+
 pub fn model_file(id: LocalModelId) -> &'static ModelFile {
     match id {
         LocalModelId::Qwen35_0_8B => &MODEL_0_8B,
         LocalModelId::Qwen35_2B => &MODEL_2B,
+        LocalModelId::Lfm3_1_7B => &MODEL_LFM3,
     }
 }
 
@@ -207,6 +223,7 @@ mod tests {
         for m in [
             model_file(LocalModelId::Qwen35_0_8B),
             model_file(LocalModelId::Qwen35_2B),
+            model_file(LocalModelId::Lfm3_1_7B),
         ] {
             assert!(is_lower_hex64(m.sha256), "model {}", m.file_name);
         }
@@ -230,6 +247,11 @@ mod tests {
         assert_eq!(big.id, LocalModelId::Qwen35_2B);
         assert!(small.server_args.is_empty());
         assert_eq!(big.server_args, &["--spec-type", "draft-mtp"]);
+        let lfm = model_file(LocalModelId::Lfm3_1_7B);
+        assert_eq!(lfm.id, LocalModelId::Lfm3_1_7B);
+        assert_ne!(lfm.file_name, small.file_name);
+        assert_ne!(lfm.file_name, big.file_name);
+        assert!(lfm.url.ends_with(lfm.file_name));
     }
 
     #[test]

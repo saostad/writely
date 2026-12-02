@@ -302,6 +302,7 @@ pub(crate) fn local_model_choices() -> Vec<(crate::config::LocalModelId, String)
     [
         crate::config::LocalModelId::Qwen35_0_8B,
         crate::config::LocalModelId::Qwen35_2B,
+        crate::config::LocalModelId::Lfm3_1_7B,
     ]
     .into_iter()
     .map(|id| {
@@ -668,6 +669,10 @@ mod tests {
                 (
                     LocalModelId::Qwen35_2B,
                     "Qwen3.5 2B — better quality, slower (1.3 GB download)".to_string()
+                ),
+                (
+                    LocalModelId::Lfm3_1_7B,
+                    "LFM3 1.7B — Liquid AI, for testing (1.0 GB download)".to_string()
                 ),
             ]
         );

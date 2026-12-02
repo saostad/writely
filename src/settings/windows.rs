@@ -535,6 +535,7 @@ fn provider_index(provider: Provider) -> usize {
 fn local_model_at(index: i32) -> LocalModelId {
     match index {
         1 => LocalModelId::Qwen35_2B,
+        2 => LocalModelId::Lfm3_1_7B,
         _ => LocalModelId::Qwen35_0_8B,
     }
 }
@@ -543,6 +544,7 @@ fn local_model_index(model: LocalModelId) -> usize {
     match model {
         LocalModelId::Qwen35_0_8B => 0,
         LocalModelId::Qwen35_2B => 1,
+        LocalModelId::Lfm3_1_7B => 2,
     }
 }
 
@@ -1683,6 +1685,15 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 apply_provider_change(current_provider());
             } else if id as u32 == ID_LOCAL_MODEL as u32 && notification == CBN_SELCHANGE {
                 render_local();
+                let selected = STATE.with(|state| {
+                    state
+                        .borrow()
+                        .as_ref()
+                        .map(|handles| local_model_at(combo_selection(handles.local_model_combo)))
+                });
+                if let Some(selected) = selected {
+                    crate::toast::show_for_model(selected);
+                }
             } else if id == ID_LOCAL_DOWNLOAD {
                 // The snapshot ends before start_install spawns its thread.
                 let selected = STATE.with(|state| {
@@ -1692,8 +1703,9 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         .map(|handles| local_model_at(combo_selection(handles.local_model_combo)))
                 });
                 if let Some(selected) = selected {
-                    if let Err(error) = install::start_install(selected, Arc::new(|| {})) {
-                        set_status(&error, true);
+                    match install::start_install(selected, Arc::new(|| {})) {
+                        Ok(()) => crate::toast::show_for_model(selected),
+                        Err(error) => set_status(&error, true),
                     }
                     render_local();
                 }

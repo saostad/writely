@@ -42,6 +42,7 @@ fn provider_index(provider: Provider) -> u32 {
 fn local_model_at(index: u32) -> LocalModelId {
     match index {
         1 => LocalModelId::Qwen35_2B,
+        2 => LocalModelId::Lfm3_1_7B,
         _ => LocalModelId::Qwen35_0_8B,
     }
 }
@@ -50,6 +51,7 @@ fn local_model_index(model: LocalModelId) -> u32 {
     match model {
         LocalModelId::Qwen35_0_8B => 0,
         LocalModelId::Qwen35_2B => 1,
+        LocalModelId::Lfm3_1_7B => 2,
     }
 }
 
@@ -636,6 +638,11 @@ pub fn show_settings() -> Result<(), String> {
         let controls_for_local_model = controls.clone();
         local_model_combo.connect_changed(move |_| {
             render_local(&controls_for_local_model);
+            let selected = {
+                let borrowed = controls_for_local_model.borrow();
+                local_model_at(borrowed.local_model_combo.active().unwrap_or(0))
+            };
+            crate::toast::show_for_model(selected);
         });
     }
     {
@@ -651,6 +658,7 @@ pub fn show_settings() -> Result<(), String> {
                 return;
             }
             render_local(&controls_for_download);
+            crate::toast::show_for_model(selected);
         });
     }
     {
