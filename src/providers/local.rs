@@ -7,6 +7,7 @@ use crate::providers::stream::{read_events, Partial, StreamDelta, StreamFormat};
 use crate::providers::{clean_reply, truncate_body};
 use crate::settings;
 
+#[cfg(test)]
 pub fn build_request_body(text: &str, instruction: &str, max_tokens: u32) -> serde_json::Value {
     serde_json::json!({
         "model": "local",
