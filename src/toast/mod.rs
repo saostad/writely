@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use crate::config::LocalModelId;
+use crate::config::{AppSettings, LocalModelId};
 use crate::local::install::{self, InstallPhase};
 use crate::local::{catalog, download};
 
@@ -252,6 +252,13 @@ pub fn show_for_model(model: LocalModelId) {
     }
 }
 
+/// Prompts a Local provider user to install its selected model when needed.
+pub fn show_download_if_needed(settings: &AppSettings) {
+    if settings.provider == crate::config::Provider::Local && !install::local_ready(settings) {
+        show_for_model(settings.local_model);
+    }
+}
+
 /// The content to draw now, or `None` once the notice was closed.
 pub(crate) fn current_view() -> Option<ToastView> {
     let (model, note) = STATE.with(|state| {
@@ -289,7 +296,15 @@ pub(crate) fn on_action(action: ToastAction) {
     };
     match action {
         ToastAction::Download | ToastAction::Retry => {
-            if let Err(error) = install::start_install(model, Arc::new(|| {})) {
+            let on_change = Arc::new(move || {
+                if matches!(install::install_phase(), InstallPhase::Idle)
+                    && install::runtime_ready()
+                    && install::model_ready(model)
+                {
+                    crate::local::lifecycle::settings_changed();
+                }
+            });
+            if let Err(error) = install::start_install(model, on_change) {
                 eprintln!("Writely: could not start the model download from the notice: {error}");
                 STATE.with(|state| {
                     if let Some(toast) = state.borrow_mut().as_mut() {

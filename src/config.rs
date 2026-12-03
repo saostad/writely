@@ -53,13 +53,13 @@ pub fn settings_path() -> PathBuf {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
-    #[default]
     #[serde(rename = "gemini")]
     Gemini,
     #[serde(rename = "together")]
     Together,
     #[serde(rename = "ollama")]
     Ollama,
+    #[default]
     #[serde(rename = "local")]
     Local,
 }
@@ -124,7 +124,7 @@ pub const DEFAULT_GEMINI_MODEL: &str = "gemini-3.5-flash-lite";
 pub const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
 
 fn default_provider() -> Provider {
-    Provider::Gemini
+    Provider::Local
 }
 
 fn default_effort() -> Effort {
@@ -145,11 +145,11 @@ fn default_clipboard_fallback() -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum LocalModelId {
-    #[default]
     #[serde(rename = "qwen3.5-0.8b")]
     Qwen35_0_8B,
     #[serde(rename = "qwen3.5-2b")]
     Qwen35_2B,
+    #[default]
     #[serde(rename = "lfm3-1.7b")]
     Lfm3_1_7B,
 }
@@ -165,7 +165,7 @@ impl LocalModelId {
 }
 
 fn default_local_model() -> LocalModelId {
-    LocalModelId::Qwen35_0_8B
+    LocalModelId::Lfm3_1_7B
 }
 
 fn default_local_warm_up() -> bool {
@@ -247,13 +247,13 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         AppSettings {
-            provider: Provider::Gemini,
+            provider: Provider::Local,
             models: default_models(),
             effort: Effort::Default,
             ollama_url: DEFAULT_OLLAMA_URL.to_string(),
             launch_at_login: true,
             clipboard_fallback: true,
-            local_model: LocalModelId::Qwen35_0_8B,
+            local_model: LocalModelId::Lfm3_1_7B,
             local_warm_up: true,
             local_idle_minutes: 10,
             local_threads: 4,
@@ -388,7 +388,9 @@ mod tests {
     #[test]
     fn defaults_have_expected_values() {
         let settings = AppSettings::default();
-        assert_eq!(settings.provider, Provider::Gemini);
+        assert_eq!(settings.provider, Provider::Local);
+        assert_eq!(settings.local_model, LocalModelId::Lfm3_1_7B);
+        assert_eq!(settings.model_for(Provider::Local), "lfm3-1.7b");
         assert_eq!(settings.model_for(Provider::Gemini), DEFAULT_GEMINI_MODEL);
         assert_eq!(settings.model_for(Provider::Together), "");
         assert_eq!(settings.model_for(Provider::Ollama), "");
@@ -422,7 +424,7 @@ mod tests {
     #[test]
     fn model_for_local_follows_local_model() {
         let mut s = AppSettings::default();
-        assert_eq!(s.model_for(Provider::Local), "qwen3.5-0.8b");
+        assert_eq!(s.model_for(Provider::Local), "lfm3-1.7b");
         s.local_model = LocalModelId::Qwen35_2B;
         assert_eq!(s.model_for(Provider::Local), "qwen3.5-2b");
         assert_eq!(LocalModelId::Qwen35_0_8B.as_str(), "qwen3.5-0.8b");
@@ -469,7 +471,7 @@ mod tests {
         let err = result.expect_err("file should be missing");
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
         let settings = AppSettings::default();
-        assert_eq!(settings.provider, Provider::Gemini);
+        assert_eq!(settings.provider, Provider::Local);
     }
 
     #[test]
@@ -571,7 +573,7 @@ mod tests {
     #[test]
     fn local_defaults_have_expected_values() {
         let s = AppSettings::default();
-        assert_eq!(s.local_model, LocalModelId::Qwen35_0_8B);
+        assert_eq!(s.local_model, LocalModelId::Lfm3_1_7B);
         assert!(s.local_warm_up);
         assert_eq!(s.local_idle_minutes, 10);
         assert_eq!(s.local_threads, 4);
@@ -588,7 +590,13 @@ mod tests {
             r#"{"provider":"gemini","effort":"default","ollama_url":"http://localhost:11434"}"#;
         let s: AppSettings = serde_json::from_str(old).expect("old file should parse");
         assert_eq!(s.local_reply_timeout_secs, 120);
-        assert_eq!(s, AppSettings::default());
+        assert_eq!(
+            s,
+            AppSettings {
+                provider: Provider::Gemini,
+                ..AppSettings::default()
+            }
+        );
     }
 
     #[test]

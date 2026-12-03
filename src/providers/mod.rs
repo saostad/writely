@@ -257,7 +257,7 @@ mod tests {
         compose_stream, rewrite, rewrite_stream, strip_think_block, suggest, suggest_stream,
         RewriteStyle, SuggestionOutcome, CHANGE_INSTRUCTION, COMPOSE_INSTRUCTION,
     };
-    use crate::config::AppSettings;
+    use crate::config::{AppSettings, Provider};
 
     #[test]
     fn classify_suggestion_distinguishes_three_outcomes() {
@@ -389,7 +389,10 @@ mod tests {
         // each entry point passes. The instructions themselves are shared
         // by construction: each non-stream wrapper calls its `_stream`
         // twin, which is the only place the instruction is chosen.
-        let settings = AppSettings::default();
+        let settings = AppSettings {
+            provider: Provider::Gemini,
+            ..AppSettings::default()
+        };
         let mut partials: Vec<String> = Vec::new();
         let streamed = [
             suggest_stream(&settings, None, "She go.", &mut |text: &str| {

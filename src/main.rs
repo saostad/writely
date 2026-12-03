@@ -2639,6 +2639,9 @@ fn main() {
                     }
                 }
                 request_provider_menu_refresh(&watcher_proxy, &mut menu_refresh_id);
+                if let Ok(app_settings) = config::load_settings() {
+                    toast::show_download_if_needed(&app_settings);
+                }
 
                 if watcher::is_wayland_session() {
                     const WAITING: &str = "On Wayland, Writely can't see what you type in other apps. Open “Check text…” from the Writely menu and paste your text there.";
@@ -2770,6 +2773,10 @@ fn main() {
                                 .unwrap_or(true);
                             if ready {
                                 eprintln!("Writely: switched to {}.", provider.display_name());
+                            } else if provider == config::Provider::Local {
+                                if let Ok(app_settings) = config::load_settings() {
+                                    toast::show_download_if_needed(&app_settings);
+                                }
                             } else if let Err(error) = settings::show_settings() {
                                 eprintln!("Writely: {error}");
                             }
