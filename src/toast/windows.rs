@@ -2,19 +2,17 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontIndirectW, CreatePen, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
-    GetMonitorInfoW, GetStockObject, GetSysColor, GetSysColorBrush, InvalidateRect,
-    MonitorFromPoint, Rectangle, ReleaseDC, SelectObject, SetBkMode, SetTextColor, COLOR_3DSHADOW,
-    COLOR_BTNFACE, COLOR_HIGHLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT, DT_CALCRECT, DT_END_ELLIPSIS,
-    DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_WORDBREAK, FW_BOLD, HDC, HFONT, HGDIOBJ, HOLLOW_BRUSH,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT, PS_SOLID,
-    TRANSPARENT,
+    GetMonitorInfoW, GetStockObject, InvalidateRect, MonitorFromPoint, Rectangle, ReleaseDC,
+    SelectObject, SetBkMode, SetTextColor, DT_CALCRECT, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+    DT_SINGLELINE, DT_WORDBREAK, FW_BOLD, HDC, HFONT, HGDIOBJ, HOLLOW_BRUSH, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::WindowsProgramming::MulDiv;
@@ -361,8 +359,8 @@ fn paint(window: HWND) {
                 right: layout.width,
                 bottom: layout.height,
             };
-            FillRect(dc, &client, GetSysColorBrush(COLOR_WINDOW));
-            let pen = CreatePen(PS_SOLID, 1, COLORREF(GetSysColor(COLOR_3DSHADOW)));
+            FillRect(dc, &client, crate::windows_theme::background_brush());
+            let pen = CreatePen(PS_SOLID, 1, crate::windows_theme::border_color());
             let old_pen = SelectObject(dc, HGDIOBJ(pen.0));
             let old_brush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
             let _ = Rectangle(dc, 0, 0, layout.width, layout.height);
@@ -372,7 +370,7 @@ fn paint(window: HWND) {
 
             SetBkMode(dc, TRANSPARENT);
             let old_font = SelectObject(dc, HGDIOBJ(toast.bold.0));
-            SetTextColor(dc, COLORREF(GetSysColor(COLOR_WINDOWTEXT)));
+            SetTextColor(dc, crate::windows_theme::text_color());
             let mut title: Vec<u16> = view.title.encode_utf16().collect();
             let mut rect = layout.title;
             DrawTextW(
@@ -383,8 +381,7 @@ fn paint(window: HWND) {
             );
             SelectObject(dc, HGDIOBJ(toast.font.0));
             if view.is_error {
-                // Red (#C42B1C), stored as 0x00BBGGRR.
-                SetTextColor(dc, COLORREF(0x001C2BC4));
+                SetTextColor(dc, crate::windows_theme::error_color());
             }
             let mut message: Vec<u16> = view.message.encode_utf16().collect();
             let mut rect = layout.message;
@@ -397,7 +394,7 @@ fn paint(window: HWND) {
             SelectObject(dc, old_font);
 
             if let Some(bar) = layout.bar {
-                FillRect(dc, &bar, GetSysColorBrush(COLOR_BTNFACE));
+                FillRect(dc, &bar, crate::windows_theme::button_brush());
                 let span = bar.right - bar.left;
                 let filled = match view.progress {
                     ToastProgress::Fraction(fraction) => Some(RECT {
@@ -419,7 +416,7 @@ fn paint(window: HWND) {
                     ToastProgress::Hidden => None,
                 };
                 if let Some(filled) = filled {
-                    FillRect(dc, &filled, GetSysColorBrush(COLOR_HIGHLIGHT));
+                    FillRect(dc, &filled, crate::windows_theme::highlight_brush());
                 }
             }
         }
@@ -451,8 +448,7 @@ fn ensure() -> Option<HWND> {
             style: CS_DROPSHADOW,
             lpfnWndProc: Some(toast_proc),
             hInstance: instance,
-            // SAFETY: COLOR_WINDOW is a valid system colour index.
-            hbrBackground: unsafe { GetSysColorBrush(COLOR_WINDOW) },
+            hbrBackground: crate::windows_theme::background_brush(),
             lpszClassName: PCWSTR(class_name.as_ptr()),
             ..Default::default()
         };
@@ -487,6 +483,7 @@ fn ensure() -> Option<HWND> {
             return None;
         }
     };
+    crate::windows_theme::apply_window(window);
     let preference = DWMWCP_ROUND;
     // SAFETY: preference is a live DWM_WINDOW_CORNER_PREFERENCE for the call.
     if let Err(error) = unsafe {
@@ -531,6 +528,8 @@ fn ensure() -> Option<HWND> {
     };
     let action = make_button("Download", ID_ACTION)?;
     let close = make_button("\u{2715}", ID_CLOSE)?;
+    crate::windows_theme::apply_window(action);
+    crate::windows_theme::apply_window(close);
     TOAST.with(|toast| {
         *toast.borrow_mut() = Some(Toast {
             window,

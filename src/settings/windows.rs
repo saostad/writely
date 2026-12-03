@@ -2,11 +2,11 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateFontIndirectW, DeleteObject, GetMonitorInfoW, GetSysColor, GetSysColorBrush,
-    MonitorFromPoint, MonitorFromWindow, SetBkMode, SetTextColor, COLOR_GRAYTEXT, COLOR_WINDOW,
-    HBRUSH, HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, TRANSPARENT,
+    CreateFontIndirectW, DeleteObject, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow,
+    SetBkColor, SetBkMode, SetTextColor, HDC, HFONT, HGDIOBJ, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::WindowsProgramming::MulDiv;
@@ -28,9 +28,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, DLGC_WANTTAB, ES_AUTOHSCROLL,
     ES_NUMBER, ES_PASSWORD, HMENU, IDYES, MB_ICONQUESTION, MB_YESNO, NONCLIENTMETRICSW,
     SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
-    WM_GETDLGCODE, WM_KEYDOWN, WM_NOTIFY, WM_SETFONT, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD,
-    WS_EX_CLIENTEDGE, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
+    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_GETDLGCODE, WM_KEYDOWN, WM_NOTIFY, WM_SETFONT,
+    WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPED, WS_SYSMENU,
+    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use crate::config::{AppSettings, Effort, LocalModelId, Provider};
@@ -1784,7 +1785,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             }
             LRESULT(0)
         }
-        WM_CTLCOLORSTATIC => {
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             let target = HWND(lparam.0 as *mut core::ffi::c_void);
             let (is_help, is_status_error) = STATE.with(|state| {
                 state
@@ -1816,15 +1817,25 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             unsafe {
                 let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
                 if is_status_error {
-                    // RGB(196, 43, 28) as a COLORREF (0x00BBGGRR).
-                    SetTextColor(hdc, COLORREF(0x001C2BC4));
+                    SetTextColor(hdc, crate::windows_theme::error_color());
                 } else if is_help {
-                    SetTextColor(hdc, COLORREF(GetSysColor(COLOR_GRAYTEXT)));
+                    SetTextColor(hdc, crate::windows_theme::muted_color());
+                } else {
+                    SetTextColor(hdc, crate::windows_theme::text_color());
                 }
+                SetBkColor(hdc, crate::windows_theme::window_color());
                 SetBkMode(hdc, TRANSPARENT);
             }
-            // SAFETY: the COLOR_WINDOW brush matches the window background.
-            LRESULT(unsafe { GetSysColorBrush(COLOR_WINDOW) }.0 as isize)
+            LRESULT(crate::windows_theme::background_brush().0 as isize)
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+            // SAFETY: wparam is the edit/list device context for this message.
+            unsafe {
+                let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
+                SetTextColor(hdc, crate::windows_theme::text_color());
+                SetBkColor(hdc, crate::windows_theme::control_color());
+            }
+            LRESULT(crate::windows_theme::control_brush().0 as isize)
         }
         WM_CLOSE => {
             // SAFETY: hwnd is the settings window created by show_settings.
@@ -1931,7 +1942,7 @@ pub fn show_settings() -> Result<(), String> {
         lpfnWndProc: Some(wnd_proc),
         hInstance: instance,
         lpszClassName: PCWSTR(class_name.as_ptr()),
-        hbrBackground: HBRUSH((COLOR_WINDOW.0 + 1) as *mut core::ffi::c_void),
+        hbrBackground: crate::windows_theme::background_brush(),
         ..Default::default()
     };
     // SAFETY: window_class points at a live WNDCLASSW with a valid proc.
@@ -1956,6 +1967,7 @@ pub fn show_settings() -> Result<(), String> {
         )
     }
     .map_err(|error| format!("Could not open the settings window: {error}"))?;
+    crate::windows_theme::apply_window(window);
 
     let lay = layout(false, false, false);
     // SAFETY: window is the live Settings window just created above.
@@ -1973,7 +1985,7 @@ pub fn show_settings() -> Result<(), String> {
         let class_wide = wide(class);
         let text_wide = wide(text);
         // SAFETY: class/text strings outlive the call and parent is live.
-        unsafe {
+        let child = unsafe {
             CreateWindowExW(
                 ex_style,
                 PCWSTR(class_wide.as_ptr()),
@@ -1989,7 +2001,9 @@ pub fn show_settings() -> Result<(), String> {
                 None,
             )
         }
-        .map_err(|error| format!("Could not open the settings window: {error}"))
+        .map_err(|error| format!("Could not open the settings window: {error}"))?;
+        crate::windows_theme::apply_window(child);
+        Ok(child)
     };
 
     let make_child = |class: &str,

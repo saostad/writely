@@ -15,19 +15,18 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     Arc, BeginPaint, CreateFontIndirectW, CreateFontW, CreatePen, DeleteObject, DrawTextW,
-    EndPaint, FillRect, GetDC, GetMonitorInfoW, GetStockObject, GetSysColor, GetSysColorBrush,
-    InvalidateRect, LineTo, MonitorFromPoint, MoveToEx, Rectangle, ReleaseDC, SelectObject,
-    SetBkMode, SetTextColor, CLIP_DEFAULT_PRECIS, COLOR_3DSHADOW, COLOR_BTNFACE, COLOR_GRAYTEXT,
-    COLOR_HIGHLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT, DEFAULT_CHARSET, DEFAULT_QUALITY, DT_CENTER,
-    DT_SINGLELINE, DT_VCENTER, FW_BOLD, FW_NORMAL, HDC, HFONT, HGDIOBJ, HOLLOW_BRUSH, MONITORINFO,
+    EndPaint, FillRect, GetDC, GetMonitorInfoW, GetStockObject, InvalidateRect, LineTo,
+    MonitorFromPoint, MoveToEx, Rectangle, ReleaseDC, SelectObject, SetBkColor, SetBkMode,
+    SetTextColor, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_QUALITY, DT_CENTER, DT_SINGLELINE,
+    DT_VCENTER, FW_BOLD, FW_NORMAL, HDC, HFONT, HGDIOBJ, HOLLOW_BRUSH, MONITORINFO,
     MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
 use windows::Win32::System::WindowsProgramming::MulDiv;
 use windows::Win32::UI::Controls::RichEdit::{
     CFE_BOLD, CFE_STRIKEOUT, CFM_BOLD, CFM_COLOR, CFM_STRIKEOUT, CHARFORMAT2W, CHARRANGE,
-    ECOOP_SET, ECO_READONLY, EM_EXSETSEL, EM_FORMATRANGE, EM_SETCHARFORMAT, EM_SETEVENTMASK,
-    EM_SETOPTIONS, ENM_REQUESTRESIZE, FORMATRANGE, SCF_SELECTION,
+    ECOOP_SET, ECO_READONLY, EM_EXSETSEL, EM_FORMATRANGE, EM_SETBKGNDCOLOR, EM_SETCHARFORMAT,
+    EM_SETEVENTMASK, EM_SETOPTIONS, ENM_REQUESTRESIZE, FORMATRANGE, SCF_SELECTION,
 };
 use windows::Win32::UI::Controls::{
     DRAWITEMSTRUCT, EM_SETSEL, ODS_SELECTED, TOOLTIPS_CLASSW, TTF_IDISHWND, TTF_SUBCLASS,
@@ -47,9 +46,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HWND_TOPMOST, MA_NOACTIVATE, MENU_ITEM_FLAGS, MF_CHECKED, MF_DISABLED, MF_SEPARATOR,
     NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE,
     TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_TOPALIGN, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_CHAR, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_KEYDOWN, WM_MOUSEACTIVATE,
-    WM_NOTIFY, WM_PAINT, WM_SETFONT, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
+    WM_CHAR, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY,
+    WM_DRAWITEM, WM_KEYDOWN, WM_MOUSEACTIVATE, WM_NOTIFY, WM_PAINT, WM_SETFONT, WM_TIMER,
+    WNDCLASSW, WS_BORDER, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WS_VISIBLE, WS_VSCROLL,
 };
 
 use crate::providers::RewriteStyle;
@@ -647,27 +647,34 @@ extern "system" fn popup_proc(
             let colour = STATE.with(|state| {
                 state.borrow().as_ref().and_then(|popup| {
                     if target == popup.header || target == popup.hint {
-                        // SAFETY: COLOR_GRAYTEXT is a valid system colour index.
-                        Some(unsafe { GetSysColor(COLOR_GRAYTEXT) })
+                        Some(crate::windows_theme::muted_color().0)
                     } else if target == popup.note {
-                        // The error red, like the body error colour.
-                        Some(0x001C2BC4)
+                        Some(crate::windows_theme::error_color().0)
                     } else {
                         None
                     }
                 })
             });
-            if let Some(colour) = colour {
-                // SAFETY: wparam is the STATIC control device context for this message.
-                unsafe {
-                    SetTextColor(HDC(wparam.0 as *mut core::ffi::c_void), COLORREF(colour));
-                    SetBkMode(HDC(wparam.0 as *mut core::ffi::c_void), TRANSPARENT);
-                    // SAFETY: COLOR_WINDOW is a valid system colour index.
-                    return LRESULT(GetSysColorBrush(COLOR_WINDOW).0 as isize);
-                }
+            // SAFETY: wparam is the STATIC control device context for this message.
+            unsafe {
+                let dc = HDC(wparam.0 as *mut core::ffi::c_void);
+                SetTextColor(
+                    dc,
+                    COLORREF(colour.unwrap_or(crate::windows_theme::text_color().0)),
+                );
+                SetBkColor(dc, crate::windows_theme::window_color());
+                SetBkMode(dc, TRANSPARENT);
             }
-            // SAFETY: falling through to the default procedure is valid for this message.
-            unsafe { DefWindowProcW(window, message, wparam, lparam) }
+            LRESULT(crate::windows_theme::background_brush().0 as isize)
+        }
+        WM_CTLCOLORBTN | WM_CTLCOLOREDIT => {
+            // SAFETY: wparam is the control device context for this message.
+            unsafe {
+                let dc = HDC(wparam.0 as *mut core::ffi::c_void);
+                SetTextColor(dc, crate::windows_theme::text_color());
+                SetBkColor(dc, crate::windows_theme::control_color());
+            }
+            LRESULT(crate::windows_theme::control_brush().0 as isize)
         }
         WM_PAINT => {
             // SAFETY: this window is being painted and ps is writable.
@@ -677,9 +684,9 @@ extern "system" fn popup_proc(
                 if !dc.is_invalid() {
                     let mut client = RECT::default();
                     let _ = GetClientRect(window, &mut client);
+                    FillRect(dc, &client, crate::windows_theme::background_brush());
                     // 1 px border in COLOR_3DSHADOW around the card.
-                    // SAFETY: COLOR_3DSHADOW is a valid system colour index.
-                    let pen = CreatePen(PS_SOLID, 1, COLORREF(GetSysColor(COLOR_3DSHADOW)));
+                    let pen = CreatePen(PS_SOLID, 1, crate::windows_theme::border_color());
                     let old_pen = SelectObject(dc, HGDIOBJ(pen.0));
                     // SAFETY: HOLLOW_BRUSH is a stock object that must not be deleted.
                     let old_brush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
@@ -712,7 +719,7 @@ extern "system" fn popup_proc(
                         let spinner_pen = CreatePen(
                             PS_SOLID,
                             scale(2, dpi),
-                            COLORREF(GetSysColor(COLOR_HIGHLIGHT)),
+                            crate::windows_theme::highlight_color(),
                         );
                         let old_spinner_pen = SelectObject(dc, HGDIOBJ(spinner_pen.0));
                         let cx = (rect.left + rect.right) as f64 / 2.0;
@@ -775,9 +782,9 @@ extern "system" fn popup_proc(
                 // SAFETY: item.hDC and item.rcItem come from the owner-draw message.
                 unsafe {
                     let brush = if item.itemState.0 & ODS_SELECTED.0 != 0 {
-                        GetSysColorBrush(COLOR_BTNFACE)
+                        crate::windows_theme::button_brush()
                     } else {
-                        GetSysColorBrush(COLOR_WINDOW)
+                        crate::windows_theme::background_brush()
                     };
                     FillRect(item.hDC, &item.rcItem, brush);
                     let old_font = if font.0.is_null() {
@@ -785,7 +792,7 @@ extern "system" fn popup_proc(
                     } else {
                         SelectObject(item.hDC, HGDIOBJ(font.0))
                     };
-                    SetTextColor(item.hDC, COLORREF(GetSysColor(COLOR_GRAYTEXT)));
+                    SetTextColor(item.hDC, crate::windows_theme::muted_color());
                     SetBkMode(item.hDC, TRANSPARENT);
                     let mut text = wide("\u{2715}");
                     let mut rect = item.rcItem;
@@ -1112,8 +1119,7 @@ fn ensure_window() -> Option<HWND> {
             style: CS_DROPSHADOW,
             lpfnWndProc: Some(popup_proc),
             hInstance: HINSTANCE(module.0),
-            // SAFETY: COLOR_WINDOW is a valid system colour index.
-            hbrBackground: unsafe { GetSysColorBrush(COLOR_WINDOW) },
+            hbrBackground: crate::windows_theme::background_brush(),
             lpszClassName: PCWSTR(class_name.as_ptr()),
             ..Default::default()
         };
@@ -1159,6 +1165,7 @@ fn ensure_window() -> Option<HWND> {
             return None;
         }
     };
+    crate::windows_theme::apply_window(window);
     // Rounded corners on Windows 11; Windows 10 keeps square corners.
     let preference = DWMWCP_ROUND;
     // SAFETY: preference is a live DWM_WINDOW_CORNER_PREFERENCE for the call.
@@ -1199,7 +1206,10 @@ fn ensure_window() -> Option<HWND> {
                 None,
             )
         } {
-            Ok(child) => Some(child),
+            Ok(child) => {
+                crate::windows_theme::apply_window(child);
+                Some(child)
+            }
             Err(error) => {
                 eprintln!("Writely: could not create the suggestion popup: {error}");
                 None
@@ -1235,6 +1245,12 @@ fn ensure_window() -> Option<HWND> {
             EM_SETEVENTMASK,
             Some(WPARAM(0)),
             Some(LPARAM(ENM_REQUESTRESIZE as isize)),
+        );
+        SendMessageW(
+            body,
+            EM_SETBKGNDCOLOR,
+            Some(WPARAM(0)),
+            Some(LPARAM(crate::windows_theme::window_color().0 as isize)),
         );
     }
     let style = make_child(
@@ -1464,10 +1480,9 @@ fn set_plain_text(body: HWND, text: &str, is_error: bool) -> bool {
 
 fn set_text_colour(body: HWND, is_error: bool) {
     let colour = if is_error {
-        COLORREF(0x001C2BC4)
+        crate::windows_theme::error_color()
     } else {
-        // SAFETY: COLOR_WINDOWTEXT is a valid system colour index.
-        COLORREF(unsafe { GetSysColor(COLOR_WINDOWTEXT) })
+        crate::windows_theme::text_color()
     };
     let mut format = CHARFORMAT2W::default();
     format.Base.cbSize = std::mem::size_of::<CHARFORMAT2W>() as u32;
@@ -1813,14 +1828,11 @@ fn set_diff_text(body: HWND, original: &str, suggestion: &str) -> bool {
         }
         let (colour, effects) = match style {
             DiffStyle::Equal => (
-                // SAFETY: COLOR_WINDOWTEXT is a valid system colour index.
-                COLORREF(unsafe { GetSysColor(COLOR_WINDOWTEXT) }),
+                crate::windows_theme::text_color(),
                 windows::Win32::UI::Controls::RichEdit::CFE_EFFECTS(0),
             ),
-            // RGB(196, 43, 28), struck out.
-            DiffStyle::Delete => (COLORREF(0x001C_2BC4), CFE_STRIKEOUT),
-            // RGB(16, 124, 16), bold.
-            DiffStyle::Insert => (COLORREF(0x0010_7C10), CFE_BOLD),
+            DiffStyle::Delete => (crate::windows_theme::error_color(), CFE_STRIKEOUT),
+            DiffStyle::Insert => (crate::windows_theme::insert_color(), CFE_BOLD),
         };
         let mut format = CHARFORMAT2W::default();
         format.Base.cbSize = std::mem::size_of::<CHARFORMAT2W>() as u32;

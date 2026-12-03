@@ -15,6 +15,8 @@ mod settings;
 mod text_access;
 mod toast;
 mod watcher;
+#[cfg(target_os = "windows")]
+mod windows_theme;
 
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -2444,6 +2446,9 @@ fn show_icon_at_caret(last_caret_error: &mut Option<String>) {
 }
 
 fn main() {
+    #[cfg(target_os = "windows")]
+    windows_theme::init();
+
     // Only the macOS setup mutates the event loop before running it.
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
