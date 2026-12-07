@@ -17,6 +17,11 @@ pub(crate) const TOGETHER_API_KEY_PAGE: &str = "https://api.together.ai/settings
 pub(crate) const ACCESSIBILITY_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
+#[cfg(target_os = "windows")]
+pub fn show_about() {
+    windows::show_about();
+}
+
 /// The keychain page and storage for the provider that needs a key.
 pub fn api_key_page_for(provider: crate::config::Provider) -> Option<&'static str> {
     match provider {

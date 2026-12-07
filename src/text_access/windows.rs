@@ -221,6 +221,8 @@ fn is_unreliable_uia(exe: &str, class_name: &str) -> bool {
         "windsurf.exe",
         "sublime_text.exe",
         "firefox.exe",
+        "ms-teams.exe",
+        "msedgewebview2.exe",
         "winword.exe",
         "powerpnt.exe",
         "idea64.exe",
@@ -238,9 +240,17 @@ fn is_unreliable_uia(exe: &str, class_name: &str) -> bool {
     .any(|candidate| name.eq_ignore_ascii_case(candidate))
 }
 
+fn is_teams_exe(exe: &str) -> bool {
+    let name = exe.rsplit(['\\', '/']).next().unwrap_or(exe);
+    name.eq_ignore_ascii_case("ms-teams.exe") || name.eq_ignore_ascii_case("msedgewebview2.exe")
+}
+
 /// Whether a focused control is an editable field where selecting all is
 /// expected to affect only the field, not the surrounding app/document.
-fn can_select_all_control(class_name: &str, control_type: Option<ControlType>) -> bool {
+fn can_select_all_control(exe: &str, class_name: &str, control_type: Option<ControlType>) -> bool {
+    if is_teams_exe(exe) && control_type == Some(ControlType::Document) {
+        return true;
+    }
     class_name.eq_ignore_ascii_case("native-edit-context")
         || matches!(
             control_type,
@@ -702,7 +712,7 @@ pub(crate) fn terminal_selection_text() -> Result<Option<String>, String> {
 pub(crate) fn uia_selection_text(pid: u32) -> Result<Option<String>, String> {
     let automation = uiautomation_client()?;
     let element = automation.get_focused_element().map_err(read_error)?;
-    if element.get_process_id().map_err(read_error)? != pid {
+    if foreground_pid() != Some(pid) {
         return Ok(None);
     }
     if element.is_password().map_err(read_error)? {
@@ -738,15 +748,19 @@ pub(crate) fn uia_selection_text(pid: u32) -> Result<Option<String>, String> {
 pub(crate) fn should_select_all_for_copy(pid: u32) -> Result<bool, String> {
     let automation = uiautomation_client()?;
     let element = automation.get_focused_element().map_err(read_error)?;
-    if element.get_process_id().map_err(read_error)? != pid {
+    if foreground_pid() != Some(pid) {
         return Ok(false);
     }
     if element.is_password().map_err(read_error)? {
         return Ok(false);
     }
     let class_name = element.get_classname().unwrap_or_default();
-    if !can_select_all_control(&class_name, element.get_control_type().ok()) {
+    let exe = process_exe_name(pid)?;
+    if !can_select_all_control(&exe, &class_name, element.get_control_type().ok()) {
         return Ok(false);
+    }
+    if is_teams_exe(&exe) {
+        return Ok(true);
     }
     let pattern = match element.get_pattern::<UITextPattern>() {
         Ok(pattern) => pattern,
@@ -873,8 +887,8 @@ fn selected_text_for_range(text: &str, range: &Range<usize>) -> Result<String, S
 #[cfg(test)]
 mod tests {
     use super::{
-        can_select_all_control, is_terminal_exe, is_unreliable_uia, selected_text_for_range,
-        usable_msaa_caret,
+        can_select_all_control, is_teams_exe, is_terminal_exe, is_unreliable_uia,
+        selected_text_for_range, usable_msaa_caret,
     };
     use uiautomation::types::ControlType;
 
@@ -895,21 +909,43 @@ mod tests {
         assert!(is_unreliable_uia("CODE.EXE", ""));
         assert!(!is_unreliable_uia("notepad.exe", "RichEditD2DPT"));
         assert!(is_unreliable_uia("chrome.exe", "native-edit-context"));
+        assert!(is_unreliable_uia("ms-teams.exe", ""));
+        assert!(is_unreliable_uia("msedgewebview2.exe", ""));
         assert!(!is_unreliable_uia("chrome.exe", ""));
         assert!(is_unreliable_uia("warp.exe", ""));
+        assert!(is_teams_exe("MS-TEAMS.EXE"));
+        assert!(is_teams_exe(
+            r"C:\Program Files\Microsoft\EdgeWebView\msedgewebview2.exe"
+        ));
+        assert!(!is_teams_exe("chrome.exe"));
     }
 
     #[test]
     fn auto_select_all_is_limited_to_editable_controls() {
         assert!(can_select_all_control(
+            "",
             "native-edit-context",
             Some(ControlType::Document)
         ));
-        assert!(can_select_all_control("", Some(ControlType::Edit)));
-        assert!(can_select_all_control("", Some(ControlType::ComboBox)));
-        assert!(!can_select_all_control("", Some(ControlType::Document)));
-        assert!(!can_select_all_control("", Some(ControlType::Button)));
-        assert!(!can_select_all_control("Chrome_RenderWidgetHostHWND", None));
+        assert!(can_select_all_control("", "", Some(ControlType::Edit)));
+        assert!(can_select_all_control("", "", Some(ControlType::ComboBox)));
+        assert!(can_select_all_control(
+            "ms-teams.exe",
+            "",
+            Some(ControlType::Document)
+        ));
+        assert!(can_select_all_control(
+            "msedgewebview2.exe",
+            "",
+            Some(ControlType::Document)
+        ));
+        assert!(!can_select_all_control("", "", Some(ControlType::Document)));
+        assert!(!can_select_all_control("", "", Some(ControlType::Button)));
+        assert!(!can_select_all_control(
+            "chrome.exe",
+            "Chrome_RenderWidgetHostHWND",
+            None
+        ));
     }
 
     #[test]

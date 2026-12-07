@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autostart;
+mod build_info;
 mod check_text;
 mod check_window;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -91,6 +92,8 @@ pub enum UserEvent {
         generation: u64,
         result: Result<clipboard::CopyResult, String>,
         pid: u32,
+        #[cfg(target_os = "windows")]
+        target_window: Option<isize>,
         from_hotkey: bool,
         from_terminal: bool,
     },
@@ -123,6 +126,9 @@ struct Checking {
     sentence: String,
     pid: u32,
     via_clipboard: bool,
+    #[cfg(target_os = "windows")]
+    target_window: Option<isize>,
+    select_all_before_paste: bool,
 }
 
 /// A shown suggestion waiting for Replace: the grammar correction plus the
@@ -143,6 +149,10 @@ struct Pending {
     pid: u32,
     #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
     via_clipboard: bool,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    select_all_before_paste: bool,
+    #[cfg(target_os = "windows")]
+    target_window: Option<isize>,
     copy_only: bool,
     /// A composed draft (macOS/Windows): the style menu's first item reads
     /// "Draft" and Replace reads "Insert".
@@ -907,6 +917,9 @@ fn handle_composed(
                 rewrite_in_flight: [false; 5],
                 pid: composed.pid,
                 via_clipboard: false,
+                select_all_before_paste: false,
+                #[cfg(target_os = "windows")]
+                target_window: None,
                 copy_only: false,
                 draft: true,
                 custom: None,
@@ -1010,6 +1023,10 @@ fn handle_icon_clipboard(
     last_anchor: &mut Option<CaretRect>,
     from_hotkey: bool,
 ) {
+    #[cfg(target_os = "windows")]
+    let pid = foreground_pid().unwrap_or(pid);
+    #[cfg(target_os = "windows")]
+    let target_window = clipboard::foreground_window_for_pid(pid);
     show_popup("Checking…", false, false, anchor, None, last_anchor);
     let my_generation = *generation;
     let worker_proxy = proxy.clone();
@@ -1022,6 +1039,8 @@ fn handle_icon_clipboard(
                 generation: my_generation,
                 result,
                 pid,
+                #[cfg(target_os = "windows")]
+                target_window,
                 from_hotkey,
                 from_terminal,
             }) {
@@ -1050,6 +1069,7 @@ fn handle_copied_text(
     event_generation: u64,
     result: Result<clipboard::CopyResult, String>,
     pid: u32,
+    #[cfg(target_os = "windows")] target_window: Option<isize>,
     from_hotkey: bool,
     from_terminal: bool,
     checking: &mut Option<Checking>,
@@ -1141,6 +1161,9 @@ fn handle_copied_text(
         sentence: text.clone(),
         pid,
         via_clipboard: true,
+        select_all_before_paste: auto_selected,
+        #[cfg(target_os = "windows")]
+        target_window,
     });
     *pending = None;
     spawn_check_thread(
@@ -1397,6 +1420,9 @@ fn handle_icon_clicked(
         sentence: sentence.clone(),
         pid,
         via_clipboard: false,
+        select_all_before_paste: false,
+        #[cfg(target_os = "windows")]
+        target_window: None,
     });
     spawn_check_thread(
         proxy,
@@ -1640,6 +1666,9 @@ fn handle_suggestion(
                         rewrite_in_flight: [false; 5],
                         pid: active.pid,
                         via_clipboard: active.via_clipboard,
+                        select_all_before_paste: active.select_all_before_paste,
+                        #[cfg(target_os = "windows")]
+                        target_window: active.target_window,
                         copy_only,
                         draft: false,
                         custom: None,
@@ -1680,6 +1709,9 @@ fn handle_suggestion(
                         rewrite_in_flight: [false; 5],
                         pid: active.pid,
                         via_clipboard: active.via_clipboard,
+                        select_all_before_paste: active.select_all_before_paste,
+                        #[cfg(target_os = "windows")]
+                        target_window: active.target_window,
                         copy_only,
                         draft: false,
                         custom: None,
@@ -1960,6 +1992,7 @@ fn handle_replace_clicked(pending: &mut Option<Pending>, last_anchor: &mut Optio
         *pending = Some(active);
         return;
     };
+    popup::record_replacement_handoff();
     // Terminals: copy the suggestion to the clipboard instead of pasting
     // it over a selection (a terminal selection is a screen selection).
     #[cfg(target_os = "windows")]
@@ -1984,11 +2017,20 @@ fn handle_replace_clicked(pending: &mut Option<Pending>, last_anchor: &mut Optio
     // The copy-and-paste path pastes the suggestion over the selection.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     if active.via_clipboard {
-        match clipboard::paste_suggestion(active.pid, &text) {
+        #[cfg(target_os = "windows")]
+        let paste_result = if active.select_all_before_paste {
+            clipboard::paste_suggestion_after_select_all(active.pid, &text, active.target_window)
+        } else {
+            clipboard::paste_suggestion(active.pid, &text)
+        };
+        #[cfg(target_os = "macos")]
+        let paste_result = clipboard::paste_suggestion(active.pid, &text);
+        match paste_result {
             Ok(()) => {
                 popup::hide();
             }
             Err(error) => {
+                popup::record_replacement_handoff();
                 show_popup(&error, true, false, *last_anchor, None, last_anchor);
             }
         }
@@ -2015,6 +2057,7 @@ fn handle_replace_clicked(pending: &mut Option<Pending>, last_anchor: &mut Optio
                         popup::hide();
                     }
                     Err(paste_error) => {
+                        popup::record_replacement_handoff();
                         show_popup(
                             &format!("{error} Writely also couldn't paste it: {paste_error}"),
                             true,
@@ -2055,10 +2098,12 @@ fn handle_replace_clicked(pending: &mut Option<Pending>, last_anchor: &mut Optio
                         return;
                     }
                     Err(_) => {
+                        popup::record_replacement_handoff();
                         // Re-select failed: fall through to the AX error below.
                     }
                 }
             }
+            popup::record_replacement_handoff();
             show_popup(
                 &error,
                 true,
@@ -2483,6 +2528,8 @@ fn main() {
     let mut menu_refresh_id: u64 = 0;
     let mut provider_menu_state: Option<(config::Provider, [bool; 4])> = None;
     let mut quit_id = tray_icon::menu::MenuId::new("quit");
+    #[cfg(target_os = "windows")]
+    let mut about_id = tray_icon::menu::MenuId::new("about");
     #[cfg(target_os = "linux")]
     let mut check_text_id = tray_icon::menu::MenuId::new("check-text");
     let mut caret_watcher: Option<watcher::Watcher> = None;
@@ -2518,6 +2565,8 @@ fn main() {
                     Err(error) => eprintln!("Writely: {error}"),
                 }
                 let settings_item = MenuItem::with_id("settings", "Settings…", true, None);
+                #[cfg(target_os = "windows")]
+                let about_item = MenuItem::with_id("about", "About Writely…", true, None);
                 let quit_item = MenuItem::with_id("quit", "Quit Writely", true, None);
                 let provider_submenu = Submenu::new("Provider", true);
                 let gemini_item =
@@ -2559,6 +2608,10 @@ fn main() {
                     ))
                 };
                 settings_id = settings_item.id().clone();
+                #[cfg(target_os = "windows")]
+                {
+                    about_id = about_item.id().clone();
+                }
                 quit_id = quit_item.id().clone();
                 if let Some(item) = &new_pause_item {
                     pause_id = item.id().clone();
@@ -2586,7 +2639,24 @@ fn main() {
                         &quit_item,
                     ]),
                 };
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(target_os = "windows")]
+                let menu_result = match &new_pause_item {
+                    Some(pause) => Menu::with_items(&[
+                        pause,
+                        &separator,
+                        &provider_submenu,
+                        &settings_item,
+                        &about_item,
+                        &quit_item,
+                    ]),
+                    None => Menu::with_items(&[
+                        &provider_submenu,
+                        &settings_item,
+                        &about_item,
+                        &quit_item,
+                    ]),
+                };
+                #[cfg(target_os = "macos")]
                 let menu_result = match &new_pause_item {
                     Some(pause) => Menu::with_items(&[
                         pause,
@@ -2683,6 +2753,10 @@ fn main() {
                 }
             }
             Event::UserEvent(UserEvent::MenuEvent(event)) => {
+                #[cfg(target_os = "windows")]
+                if event.id == about_id {
+                    settings::show_about();
+                }
                 #[cfg(target_os = "linux")]
                 if event.id == check_text_id {
                     if let Err(error) = check_window::show() {
@@ -2971,6 +3045,8 @@ fn main() {
                 generation: event_generation,
                 result,
                 pid,
+                #[cfg(target_os = "windows")]
+                target_window,
                 from_hotkey,
                 from_terminal,
             }) => {
@@ -2980,6 +3056,8 @@ fn main() {
                     event_generation,
                     result,
                     pid,
+                    #[cfg(target_os = "windows")]
+                    target_window,
                     from_hotkey,
                     from_terminal,
                     &mut checking,
@@ -3099,6 +3177,9 @@ mod tests {
             rewrite_in_flight: [false; 5],
             pid: 0,
             via_clipboard: false,
+            select_all_before_paste: false,
+            #[cfg(target_os = "windows")]
+            target_window: None,
             copy_only: false,
             draft: false,
             custom: None,

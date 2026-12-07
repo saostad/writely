@@ -29,7 +29,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VK_A, VK_C, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL,
     VK_RMENU, VK_RSHIFT, VK_RWIN, VK_V,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowThreadProcessId, IsWindow, SetForegroundWindow,
+};
 
 use super::CopyResult;
 
@@ -54,6 +56,8 @@ const COPY_POLLS: u32 = 400;
 
 /// How long to wait after sending Ctrl+V before restoring the clipboard.
 const PASTE_WAIT_MS: u64 = 300;
+/// How long to let an app apply Ctrl+A before sending the paste.
+const RESELECT_WAIT_MS: u64 = 50;
 
 /// Whether `format` holds a GDI handle (or is owner-drawn) rather than an
 /// `HGLOBAL`, so it cannot be snapshotted byte-for-byte. Pure for testing.
@@ -155,6 +159,46 @@ fn check_foreground(pid: u32, action: &str) -> Result<(), String> {
                 .to_string(),
         )
     }
+}
+
+pub fn foreground_window_for_pid(pid: u32) -> Option<isize> {
+    let window = unsafe { GetForegroundWindow() };
+    if window.is_invalid() {
+        return None;
+    }
+    let mut window_pid = 0;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut window_pid)) };
+    (window_pid == pid).then_some(window.0 as isize)
+}
+
+fn activate_target_window(pid: u32, target_window: Option<isize>) -> Result<(), String> {
+    if foreground_pid() == Some(pid) {
+        return Ok(());
+    }
+    let Some(target) = target_window else {
+        return Err(
+            "Writely couldn't paste the suggestion: the app you were typing in is no longer in front."
+                .to_string(),
+        );
+    };
+    let target = windows::Win32::Foundation::HWND(target as *mut std::ffi::c_void);
+    if unsafe { !IsWindow(Some(target)).as_bool() } {
+        return Err(
+            "Writely couldn't paste the suggestion: the app window is no longer available."
+                .to_string(),
+        );
+    }
+    let _ = unsafe { SetForegroundWindow(target) };
+    for _ in 0..20 {
+        if foreground_pid() == Some(pid) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Err(
+        "Writely couldn't paste the suggestion: it couldn't return focus to the app you were typing in."
+            .to_string(),
+    )
 }
 
 fn key_input(key: VIRTUAL_KEY, key_up: bool) -> INPUT {
@@ -603,12 +647,13 @@ fn schedule_clipboard_restore(saved: Vec<SavedFormat>, our_sequence: u32) {
     }
 }
 
-/// Pastes `suggestion` into the app `pid` via Ctrl+V, then restores the
-/// saved clipboard only when nothing else changed it. Restoration is delayed
-/// off the UI thread so Replace returns immediately. The suggestion is
-/// marked so Windows clipboard history and cloud sync skip it.
-pub fn paste_suggestion(pid: u32, suggestion: &str) -> Result<(), String> {
-    check_foreground(pid, "paste")?;
+fn paste_suggestion_inner(
+    pid: u32,
+    suggestion: &str,
+    select_all_first: bool,
+    target_window: Option<isize>,
+) -> Result<(), String> {
+    activate_target_window(pid, target_window)?;
     let saved = take_snapshot()?;
     let write_result: Result<u32, String> = {
         let _guard = open_clipboard()?;
@@ -644,12 +689,36 @@ pub fn paste_suggestion(pid: u32, suggestion: &str) -> Result<(), String> {
         }
     };
     release_modifiers();
+    if select_all_first {
+        if let Err(error) = send_ctrl_key(VK_A) {
+            restore_if_unchanged(&saved, our_sequence);
+            return Err(format!("Could not select the text to replace: {error}"));
+        }
+        std::thread::sleep(Duration::from_millis(RESELECT_WAIT_MS));
+    }
     if let Err(error) = send_ctrl_key(VK_V) {
         restore_if_unchanged(&saved, our_sequence);
         return Err(format!("Could not paste the suggestion: {error}"));
     }
     schedule_clipboard_restore(saved, our_sequence);
     Ok(())
+}
+
+/// Pastes `suggestion` over the current selection, restoring the previous
+/// clipboard after the target app has processed Ctrl+V.
+pub fn paste_suggestion(pid: u32, suggestion: &str) -> Result<(), String> {
+    paste_suggestion_inner(pid, suggestion, false, None)
+}
+
+/// Pastes `suggestion` over the full focused field. Used when the text was
+/// detected by Writely selecting the field with Ctrl+A, which must be redone
+/// because apps such as Teams can drop the selection while the popup is open.
+pub fn paste_suggestion_after_select_all(
+    pid: u32,
+    suggestion: &str,
+    target_window: Option<isize>,
+) -> Result<(), String> {
+    paste_suggestion_inner(pid, suggestion, true, target_window)
 }
 
 #[cfg(test)]

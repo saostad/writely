@@ -164,6 +164,10 @@ fn record_focus_handoff() {
     });
 }
 
+pub fn record_replacement_handoff() {
+    record_focus_handoff();
+}
+
 pub fn focus_handoff_recent() -> bool {
     FOCUS_HANDOFF.with(|handoff| {
         let mut handoff = handoff.borrow_mut();
@@ -175,7 +179,7 @@ pub fn focus_handoff_recent() -> bool {
         }
         if !logged {
             *handoff = Some((at, true));
-            eprintln!("Writely: ignored the focus change from the style menu.");
+            eprintln!("Writely: ignored a focus change from its own popup controls.");
         }
         true
     })

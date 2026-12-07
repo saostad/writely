@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow,
     BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CBN_SELCHANGE,
     CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, DLGC_WANTTAB, ES_AUTOHSCROLL,
-    ES_NUMBER, ES_PASSWORD, HMENU, IDYES, MB_ICONQUESTION, MB_YESNO, NONCLIENTMETRICSW,
+    ES_NUMBER, ES_PASSWORD, HMENU, IDYES, MB_ICONQUESTION, MB_OK, MB_YESNO, NONCLIENTMETRICSW,
     SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
     WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
     WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_GETDLGCODE, WM_KEYDOWN, WM_NOTIFY, WM_SETFONT,
@@ -61,6 +61,20 @@ const ID_LOCAL_STARTUP: i32 = 1021;
 const ID_LOCAL_REPLY: i32 = 1022;
 const ID_LOCAL_TIMER: usize = 2001;
 const TAB_SUBCLASS_ID: usize = 1;
+
+pub fn show_about() {
+    let details = wide(&crate::build_info::summary());
+    let title = wide("About Writely");
+    // SAFETY: both strings are NUL-terminated and live for the call.
+    let _ = unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(details.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_OK,
+        )
+    };
+}
 
 const PROVIDER_NAMES: [&str; 4] = [
     "Google Gemini",

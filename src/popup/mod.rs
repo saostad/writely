@@ -266,6 +266,14 @@ pub fn focus_handoff_recent() -> bool {
     }
 }
 
+#[cfg(target_os = "windows")]
+pub fn record_replacement_handoff() {
+    windows::record_replacement_handoff();
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn record_replacement_handoff() {}
+
 pub fn is_visible() -> bool {
     #[cfg(target_os = "macos")]
     {

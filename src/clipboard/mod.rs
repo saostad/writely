@@ -6,7 +6,10 @@ mod windows;
 #[cfg(target_os = "macos")]
 pub use macos::{copy_suggestion, layered_copy_text, paste_suggestion};
 #[cfg(target_os = "windows")]
-pub use windows::{copy_suggestion, layered_copy_text, paste_suggestion};
+pub use windows::{
+    copy_suggestion, foreground_window_for_pid, layered_copy_text, paste_suggestion,
+    paste_suggestion_after_select_all,
+};
 
 /// True when `text` looks like a whole-line copy editors make when
 /// nothing is selected: a single non-blank line plus its line break.
