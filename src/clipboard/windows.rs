@@ -26,7 +26,7 @@ use windows::Win32::System::Memory::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL,
+    VIRTUAL_KEY, VK_A, VK_C, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL,
     VK_RMENU, VK_RSHIFT, VK_RWIN, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
@@ -482,12 +482,11 @@ pub fn terminal_copy_outcome(sel: Result<Option<String>, String>) -> Result<Copy
     }
 }
 
-/// Copies the selected text in the app `pid`. A selection UIA can read
-/// reliably is used as is, without touching the clipboard; otherwise
-/// Ctrl+C, restoring the user's clipboard afterwards unless another app
-/// changed it meanwhile. Terminals never get keystrokes (Ctrl+C would
-/// interrupt the app in front): their selection is read through UIA
-/// instead, without touching the clipboard.
+/// Copies text in the app `pid`. A selection UIA can read reliably is used as
+/// is, without touching the clipboard. Otherwise Ctrl+C copies the selection;
+/// when the focus is an editable field with no selection, Ctrl+A first selects
+/// that field. The user's clipboard is restored unless another app changed it
+/// meanwhile. Terminals never receive keystrokes: Ctrl+C would interrupt them.
 pub fn layered_copy_text(pid: u32) -> Result<CopyResult, String> {
     if crate::text_access::is_terminal_app(pid) {
         check_foreground(pid, "copy")?;
@@ -499,10 +498,24 @@ pub fn layered_copy_text(pid: u32) -> Result<CopyResult, String> {
         Ok(None) => {}
         Err(error) => eprintln!("Writely: {error}"),
     }
+    let auto_selected = match crate::text_access::should_select_all_for_copy(pid) {
+        Ok(select_all) => select_all,
+        Err(error) => {
+            eprintln!("Writely: {error}");
+            false
+        }
+    };
     let saved = take_snapshot()?;
     // SAFETY: reading the clipboard sequence number takes no state.
     let before = unsafe { GetClipboardSequenceNumber() };
     release_modifiers();
+    if auto_selected {
+        if let Err(error) = send_ctrl_key(VK_A) {
+            restore_if_unchanged(&saved, before);
+            return Err(format!("Could not select the focused text field: {error}"));
+        }
+        std::thread::sleep(Duration::from_millis(COPY_INITIAL_WAIT_MS));
+    }
     if let Err(error) = send_ctrl_key(VK_C) {
         restore_if_unchanged(&saved, before);
         return Err(format!("Could not copy the selected text: {error}"));
@@ -533,6 +546,9 @@ pub fn layered_copy_text(pid: u32) -> Result<CopyResult, String> {
     };
     restore_if_unchanged(&saved, our_sequence);
     match text {
+        Some(copied) if !copied.is_empty() && auto_selected => {
+            Ok(CopyResult::AutoSelectedText(copied))
+        }
         Some(copied) if !copied.is_empty() => Ok(CopyResult::Text(copied)),
         _ => Ok(CopyResult::NothingNew),
     }

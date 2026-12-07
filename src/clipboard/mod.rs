@@ -25,6 +25,8 @@ pub fn looks_like_line_copy(text: &str) -> bool {
 pub enum CopyResult {
     /// The newly copied text.
     Text(String),
+    /// Text copied after Writely selected the focused editable field.
+    AutoSelectedText(String),
     /// Nothing new was copied (or it was empty): the user should select text.
     NothingNew,
 }

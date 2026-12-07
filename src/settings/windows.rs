@@ -2322,7 +2322,7 @@ pub fn show_settings() -> Result<(), String> {
     )?;
     let clipboard_help = make_child(
         "STATIC",
-        "Writely copies your selection and then puts your clipboard back. Turn off to never touch the clipboard.",
+        "Writely may copy your selection or the focused text field, then puts your clipboard back. Turn off to never touch the clipboard.",
         WINDOW_STYLE(0),
         lay.clipboard_help,
         0,
@@ -2343,7 +2343,7 @@ pub fn show_settings() -> Result<(), String> {
     )?;
     let tip = make_child(
         "STATIC",
-        "Tip: select text in any app and press Ctrl+Alt+G to check it.",
+        "Tip: place the cursor in a text field, or select specific text, then press Ctrl+Alt+G.",
         WINDOW_STYLE(0),
         lay.tip,
         0,

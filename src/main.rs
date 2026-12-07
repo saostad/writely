@@ -1073,7 +1073,7 @@ fn handle_copied_text(
         "Select the text you want to check, then click W."
     };
     let anchor = *last_anchor;
-    let text = match result {
+    let (text, auto_selected) = match result {
         Err(error) => {
             show_popup(&error, true, false, anchor, None, last_anchor);
             return;
@@ -1082,7 +1082,8 @@ fn handle_copied_text(
             show_popup(empty_message, false, false, anchor, None, last_anchor);
             return;
         }
-        Ok(clipboard::CopyResult::Text(text)) => text,
+        Ok(clipboard::CopyResult::Text(text)) => (text, false),
+        Ok(clipboard::CopyResult::AutoSelectedText(text)) => (text, true),
     };
     if text.trim().is_empty() {
         show_popup(empty_message, false, false, anchor, None, last_anchor);
@@ -1090,7 +1091,7 @@ fn handle_copied_text(
     }
     // A terminal selection that ends in a newline is a real selection,
     // not an editor's whole-line copy: skip the guard for terminal text.
-    if !from_terminal && clipboard::looks_like_line_copy(&text) {
+    if !from_terminal && !auto_selected && clipboard::looks_like_line_copy(&text) {
         #[cfg(target_os = "windows")]
         let line_copy_message = if from_hotkey {
             "Writely copied a whole line, which usually means nothing was selected. Select the text you want to check, then press Ctrl+Alt+G."

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use uiautomation::core::{UIAutomation, UIElement};
 use uiautomation::patterns::{UITextPattern, UIValuePattern};
-use uiautomation::types::{TextPatternRangeEndpoint, TextUnit};
+use uiautomation::types::{ControlType, TextPatternRangeEndpoint, TextUnit};
 use windows::core::{Interface, BOOL, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, POINT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
@@ -236,6 +236,16 @@ fn is_unreliable_uia(exe: &str, class_name: &str) -> bool {
     ]
     .iter()
     .any(|candidate| name.eq_ignore_ascii_case(candidate))
+}
+
+/// Whether a focused control is an editable field where selecting all is
+/// expected to affect only the field, not the surrounding app/document.
+fn can_select_all_control(class_name: &str, control_type: Option<ControlType>) -> bool {
+    class_name.eq_ignore_ascii_case("native-edit-context")
+        || matches!(
+            control_type,
+            Some(ControlType::Edit | ControlType::ComboBox)
+        )
 }
 
 /// The exe file name (not the full path) of process `pid`.
@@ -722,6 +732,39 @@ pub(crate) fn uia_selection_text(pid: u32) -> Result<Option<String>, String> {
     }
 }
 
+/// Whether the clipboard fallback should select the focused editable field
+/// before copying. Existing selections are preserved, including selections in
+/// apps whose UIA text itself is not trusted.
+pub(crate) fn should_select_all_for_copy(pid: u32) -> Result<bool, String> {
+    let automation = uiautomation_client()?;
+    let element = automation.get_focused_element().map_err(read_error)?;
+    if element.get_process_id().map_err(read_error)? != pid {
+        return Ok(false);
+    }
+    if element.is_password().map_err(read_error)? {
+        return Ok(false);
+    }
+    let class_name = element.get_classname().unwrap_or_default();
+    if !can_select_all_control(&class_name, element.get_control_type().ok()) {
+        return Ok(false);
+    }
+    let pattern = match element.get_pattern::<UITextPattern>() {
+        Ok(pattern) => pattern,
+        Err(_) => return Ok(true),
+    };
+    for selection in pattern.get_selection().map_err(read_error)? {
+        if !selection
+            .get_text(-1)
+            .map_err(read_error)?
+            .trim()
+            .is_empty()
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub(crate) fn read_text(handle: &PlatformHandle) -> Result<String, String> {
     document_text(&handle.element)
 }
@@ -829,7 +872,11 @@ fn selected_text_for_range(text: &str, range: &Range<usize>) -> Result<String, S
 
 #[cfg(test)]
 mod tests {
-    use super::{is_terminal_exe, is_unreliable_uia, selected_text_for_range, usable_msaa_caret};
+    use super::{
+        can_select_all_control, is_terminal_exe, is_unreliable_uia, selected_text_for_range,
+        usable_msaa_caret,
+    };
+    use uiautomation::types::ControlType;
 
     #[test]
     fn msaa_caret_accepts_only_rects_with_extent_off_the_origin() {
@@ -850,6 +897,19 @@ mod tests {
         assert!(is_unreliable_uia("chrome.exe", "native-edit-context"));
         assert!(!is_unreliable_uia("chrome.exe", ""));
         assert!(is_unreliable_uia("warp.exe", ""));
+    }
+
+    #[test]
+    fn auto_select_all_is_limited_to_editable_controls() {
+        assert!(can_select_all_control(
+            "native-edit-context",
+            Some(ControlType::Document)
+        ));
+        assert!(can_select_all_control("", Some(ControlType::Edit)));
+        assert!(can_select_all_control("", Some(ControlType::ComboBox)));
+        assert!(!can_select_all_control("", Some(ControlType::Document)));
+        assert!(!can_select_all_control("", Some(ControlType::Button)));
+        assert!(!can_select_all_control("Chrome_RenderWidgetHostHWND", None));
     }
 
     #[test]

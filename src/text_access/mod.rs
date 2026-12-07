@@ -331,6 +331,13 @@ pub(crate) fn uia_selection_text(pid: u32) -> Result<Option<String>, String> {
     windows::uia_selection_text(pid)
 }
 
+/// Whether Windows can safely select the focused editable field before
+/// copying when that field has no existing selection.
+#[cfg(target_os = "windows")]
+pub(crate) fn should_select_all_for_copy(pid: u32) -> Result<bool, String> {
+    windows::should_select_all_for_copy(pid)
+}
+
 pub fn replace_range(
     snap: &FieldSnapshot,
     range: Range<usize>,
