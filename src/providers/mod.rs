@@ -84,18 +84,24 @@ pub fn classify_suggestion(suggestion: &str, sentence: &str) -> SuggestionOutcom
     }
 }
 
-/// Strips a leading `<think>…</think>` reasoning block from a reply: some
-/// models put their reasoning in the content. Only a leading block is
-/// removed; anything after it is kept.
+/// Removes reasoning from a reply. Most models put it in a leading
+/// `<think>…</think>` block, but some runtimes omit the opening tag and expose
+/// only the closer. In that case everything through the closer is reasoning.
 pub(crate) fn strip_think_block(text: &str) -> &str {
     let trimmed = text.trim_start();
-    if !trimmed.starts_with("<think") {
-        return text;
+    const CLOSE: &str = "</think>";
+
+    if trimmed.starts_with("<think") {
+        return trimmed
+            .find(CLOSE)
+            .map(|close| &trimmed[close + CLOSE.len()..])
+            .unwrap_or("");
     }
-    let Some(close) = trimmed.find("</think>") else {
-        return text;
-    };
-    &trimmed[close + "</think>".len()..]
+
+    trimmed
+        .rfind(CLOSE)
+        .map(|close| &trimmed[close + CLOSE.len()..])
+        .unwrap_or(text)
 }
 
 /// Trims the reply, strips a leading think block, and removes one pair of
@@ -292,16 +298,15 @@ mod tests {
         );
         // No block: untouched.
         assert_eq!(strip_think_block("She goes."), "She goes.");
-        // Unclosed block: untouched.
+        // An unclosed reasoning block contains no safe answer.
+        assert_eq!(strip_think_block("<think>hm She goes."), "");
+        // An exposed closing delimiter means the preceding content was
+        // reasoning too, and only the text after it is the answer.
         assert_eq!(
-            strip_think_block("<think>hm She goes."),
-            "<think>hm She goes."
+            strip_think_block("Draft. Reasoning</think>She goes."),
+            "She goes."
         );
-        // Think block elsewhere is not stripped.
-        assert_eq!(
-            strip_think_block("She <think>hm</think> goes."),
-            "She <think>hm</think> goes."
-        );
+        assert_eq!(strip_think_block("She </think> goes."), " goes.");
     }
 
     #[test]
@@ -314,6 +319,11 @@ mod tests {
         assert_eq!(
             clean_reply("<think>only thinking</think>   ").as_deref(),
             None
+        );
+        assert_eq!(clean_reply("<think>still thinking").as_deref(), None);
+        assert_eq!(
+            clean_reply("Unclear? No, fix capitalization.</think>Thanks.").as_deref(),
+            Some("Thanks.")
         );
         assert_eq!(clean_reply("\"\"").as_deref(), None);
     }
