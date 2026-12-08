@@ -17,9 +17,22 @@ pub(crate) const TOGETHER_API_KEY_PAGE: &str = "https://api.together.ai/settings
 pub(crate) const ACCESSIBILITY_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
-#[cfg(target_os = "windows")]
-pub fn show_about() {
-    windows::show_about();
+/// Shows the "About Writely" dialog with the version and build details,
+/// the same on every platform.
+pub fn show_about() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::show_about()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::show_about();
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::show_about()
+    }
 }
 
 /// The keychain page and storage for the provider that needs a key.
@@ -304,24 +317,20 @@ pub(crate) fn clear_key_draft(drafts: &mut [String; 3], provider: crate::config:
 }
 
 pub(crate) fn local_model_choices() -> Vec<(crate::config::LocalModelId, String)> {
-    [
-        crate::config::LocalModelId::Qwen35_0_8B,
-        crate::config::LocalModelId::Qwen35_2B,
-        crate::config::LocalModelId::Lfm3_1_7B,
-    ]
-    .into_iter()
-    .map(|id| {
-        let model = crate::local::catalog::model_file(id);
-        (
-            model.id,
-            format!(
-                "{} ({} download)",
-                model.label,
-                crate::local::download::human_size(model.size)
-            ),
-        )
-    })
-    .collect()
+    [crate::config::LocalModelId::Lfm3_1_7B]
+        .into_iter()
+        .map(|id| {
+            let model = crate::local::catalog::model_file(id);
+            (
+                model.id,
+                format!(
+                    "{} ({} download)",
+                    model.label,
+                    crate::local::download::human_size(model.size)
+                ),
+            )
+        })
+        .collect()
 }
 
 pub(crate) struct LocalView {
@@ -666,20 +675,10 @@ mod tests {
     fn local_model_choices_have_exact_texts() {
         assert_eq!(
             local_model_choices(),
-            vec![
-                (
-                    LocalModelId::Qwen35_0_8B,
-                    "Qwen3.5 0.8B — fast (533 MB download)".to_string()
-                ),
-                (
-                    LocalModelId::Qwen35_2B,
-                    "Qwen3.5 2B — better quality, slower (1.3 GB download)".to_string()
-                ),
-                (
-                    LocalModelId::Lfm3_1_7B,
-                    "LFM3 1.7B — Liquid AI, for testing (1.0 GB download)".to_string()
-                ),
-            ]
+            vec![(
+                LocalModelId::Lfm3_1_7B,
+                "LFM3 1.7B — Liquid AI, for testing (1.0 GB download)".to_string()
+            ),]
         );
     }
 
@@ -773,12 +772,12 @@ mod tests {
         let mut settings = AppSettings::default();
         apply_local_fields(
             &mut settings,
-            LocalModelId::Qwen35_2B,
+            LocalModelId::Lfm3_1_7B,
             false,
             &valid_local_fields(),
         )
         .expect("apply");
-        assert_eq!(settings.local_model, LocalModelId::Qwen35_2B);
+        assert_eq!(settings.local_model, LocalModelId::Lfm3_1_7B);
         assert!(!settings.local_warm_up);
         assert_eq!(settings.local_idle_minutes, 5);
         assert_eq!(settings.local_threads, 8);
@@ -795,7 +794,7 @@ mod tests {
         let mut fields = valid_local_fields();
         fields.threads = "many".to_string();
         assert_eq!(
-            apply_local_fields(&mut settings, LocalModelId::Qwen35_2B, false, &fields)
+            apply_local_fields(&mut settings, LocalModelId::Lfm3_1_7B, false, &fields)
                 .expect_err("non-number"),
             "Processor threads must be a whole number."
         );
@@ -809,7 +808,7 @@ mod tests {
         let mut fields = valid_local_fields();
         fields.idle_minutes = "1441".to_string();
         assert_eq!(
-            apply_local_fields(&mut settings, LocalModelId::Qwen35_2B, false, &fields)
+            apply_local_fields(&mut settings, LocalModelId::Lfm3_1_7B, false, &fields)
                 .expect_err("out of range"),
             "Free memory after must be between 0 and 1440 minutes (0 means never)."
         );

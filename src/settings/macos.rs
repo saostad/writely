@@ -55,19 +55,14 @@ fn effort_at(index: isize) -> Effort {
     }
 }
 
-fn local_model_at(index: isize) -> LocalModelId {
-    match index {
-        1 => LocalModelId::Qwen35_2B,
-        2 => LocalModelId::Lfm3_1_7B,
-        _ => LocalModelId::Qwen35_0_8B,
-    }
+fn local_model_at(_index: isize) -> LocalModelId {
+    // LFM3 is the only local model (the Qwen3.5 models were removed).
+    LocalModelId::Lfm3_1_7B
 }
 
 fn local_model_index(model: LocalModelId) -> isize {
     match model {
-        LocalModelId::Qwen35_0_8B => 0,
-        LocalModelId::Qwen35_2B => 1,
-        LocalModelId::Lfm3_1_7B => 2,
+        LocalModelId::Lfm3_1_7B => 0,
     }
 }
 
@@ -2006,6 +2001,20 @@ pub fn show_settings() -> Result<(), String> {
     NSApplication::sharedApplication(mtm).activate();
     window.makeKeyAndOrderFront(None);
     window.makeFirstResponder(Some(&field));
+    Ok(())
+}
+
+pub fn show_about() -> Result<(), String> {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return Err("Could not open About Writely: it must open on the main thread.".to_string());
+    };
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(ns_string!("About Writely"));
+    alert.setInformativeText(&NSString::from_str(&crate::build_info::summary()));
+    let ok_button = alert.addButtonWithTitle(ns_string!("OK"));
+    drop(ok_button);
+    NSApplication::sharedApplication(mtm).activate();
+    alert.runModal();
     Ok(())
 }
 

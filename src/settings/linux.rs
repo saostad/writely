@@ -39,19 +39,14 @@ fn provider_index(provider: Provider) -> u32 {
     }
 }
 
-fn local_model_at(index: u32) -> LocalModelId {
-    match index {
-        1 => LocalModelId::Qwen35_2B,
-        2 => LocalModelId::Lfm3_1_7B,
-        _ => LocalModelId::Qwen35_0_8B,
-    }
+fn local_model_at(_index: u32) -> LocalModelId {
+    // LFM3 is the only local model (the Qwen3.5 models were removed).
+    LocalModelId::Lfm3_1_7B
 }
 
 fn local_model_index(model: LocalModelId) -> u32 {
     match model {
-        LocalModelId::Qwen35_0_8B => 0,
-        LocalModelId::Qwen35_2B => 1,
-        LocalModelId::Lfm3_1_7B => 2,
+        LocalModelId::Lfm3_1_7B => 0,
     }
 }
 
@@ -332,6 +327,26 @@ pub fn provider_switched(provider: Provider) {
         return;
     };
     apply_provider_change(&controls, provider);
+}
+
+pub fn show_about() -> Result<(), String> {
+    if let Err(error) = gtk::init() {
+        eprintln!("Writely: GTK initialisation note on Linux: {error}");
+        if !gtk::is_initialized() {
+            return Err(format!("Could not open About Writely: {error}"));
+        }
+    }
+    let dialog = MessageDialog::new(
+        None::<&Window>,
+        DialogFlags::MODAL,
+        MessageType::Info,
+        ButtonsType::Ok,
+        "About Writely",
+    );
+    dialog.set_secondary_text(Some(&crate::build_info::summary()));
+    dialog.run();
+    dialog.close();
+    Ok(())
 }
 
 pub fn show_settings() -> Result<(), String> {

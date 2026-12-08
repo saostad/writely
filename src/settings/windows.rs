@@ -547,19 +547,14 @@ fn provider_index(provider: Provider) -> usize {
     }
 }
 
-fn local_model_at(index: i32) -> LocalModelId {
-    match index {
-        1 => LocalModelId::Qwen35_2B,
-        2 => LocalModelId::Lfm3_1_7B,
-        _ => LocalModelId::Qwen35_0_8B,
-    }
+fn local_model_at(_index: i32) -> LocalModelId {
+    // LFM3 is the only local model (the Qwen3.5 models were removed).
+    LocalModelId::Lfm3_1_7B
 }
 
 fn local_model_index(model: LocalModelId) -> usize {
     match model {
-        LocalModelId::Qwen35_0_8B => 0,
-        LocalModelId::Qwen35_2B => 1,
-        LocalModelId::Lfm3_1_7B => 2,
+        LocalModelId::Lfm3_1_7B => 0,
     }
 }
 

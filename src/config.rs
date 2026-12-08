@@ -145,20 +145,52 @@ fn default_clipboard_fallback() -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum LocalModelId {
-    #[serde(rename = "qwen3.5-0.8b")]
-    Qwen35_0_8B,
-    #[serde(rename = "qwen3.5-2b")]
-    Qwen35_2B,
+    // The Qwen3.5 models were removed; settings files that still name one
+    // load as LFM3 (see `migrate_removed_local_model`).
     #[default]
-    #[serde(rename = "lfm3-1.7b")]
+    #[serde(rename = "lfm3-1.7b", alias = "qwen3.5-0.8b", alias = "qwen3.5-2b")]
     Lfm3_1_7B,
+}
+
+/// Local model ids that older versions offered and this one no longer does.
+pub const REMOVED_LOCAL_MODEL_IDS: [&str; 2] = ["qwen3.5-0.8b", "qwen3.5-2b"];
+
+/// The removed local model id a settings file names, if any.
+fn removed_local_model_in(contents: &str) -> Option<&'static str> {
+    let value: serde_json::Value = serde_json::from_str(contents).ok()?;
+    let id = value.get("local_model")?.as_str()?;
+    REMOVED_LOCAL_MODEL_IDS
+        .into_iter()
+        .find(|removed| *removed == id)
+}
+
+/// Rewrites a settings file that still names a removed local model so it
+/// names the current one. Returns the removed id it replaced, or `None` when
+/// nothing needed changing.
+pub fn migrate_removed_local_model() -> Result<Option<&'static str>, String> {
+    let path = settings_path();
+    let contents = match std::fs::read_to_string(&path) {
+        Ok(contents) => contents,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(format!(
+                "Could not read the settings file ({}): {e}",
+                path.display()
+            ))
+        }
+    };
+    let Some(removed) = removed_local_model_in(&contents) else {
+        return Ok(None);
+    };
+    let settings = serde_json::from_str::<AppSettings>(&contents)
+        .map_err(|e| format!("Could not read the settings file ({}): {e}", path.display()))?;
+    save_settings(&settings)?;
+    Ok(Some(removed))
 }
 
 impl LocalModelId {
     pub fn as_str(&self) -> &'static str {
         match self {
-            LocalModelId::Qwen35_0_8B => "qwen3.5-0.8b",
-            LocalModelId::Qwen35_2B => "qwen3.5-2b",
             LocalModelId::Lfm3_1_7B => "lfm3-1.7b",
         }
     }
@@ -425,14 +457,10 @@ mod tests {
     fn model_for_local_follows_local_model() {
         let mut s = AppSettings::default();
         assert_eq!(s.model_for(Provider::Local), "lfm3-1.7b");
-        s.local_model = LocalModelId::Qwen35_2B;
-        assert_eq!(s.model_for(Provider::Local), "qwen3.5-2b");
-        assert_eq!(LocalModelId::Qwen35_0_8B.as_str(), "qwen3.5-0.8b");
-        assert_eq!(LocalModelId::Qwen35_2B.as_str(), "qwen3.5-2b");
         assert_eq!(LocalModelId::Lfm3_1_7B.as_str(), "lfm3-1.7b");
         // set_model for Local is a no-op.
         s.set_model(Provider::Local, "something-else");
-        assert_eq!(s.model_for(Provider::Local), "qwen3.5-2b");
+        assert_eq!(s.model_for(Provider::Local), "lfm3-1.7b");
         assert!(!s.models.contains_key("local"));
     }
 
@@ -544,7 +572,7 @@ mod tests {
         ));
         // Ollama and Local need no key.
         assert!(provider_ready(Provider::Ollama, "llama3.2", false));
-        assert!(provider_ready(Provider::Local, "qwen3.5-0.8b", false));
+        assert!(provider_ready(Provider::Local, "lfm3-1.7b", false));
         assert!(!provider_ready(Provider::Local, "", false));
     }
 
@@ -600,21 +628,22 @@ mod tests {
     }
 
     #[test]
-    fn local_model_round_trip_qwen35_2b() {
-        let s = AppSettings {
-            local_model: LocalModelId::Qwen35_2B,
-            ..AppSettings::default()
-        };
-        let json = serde_json::to_string(&s).expect("serialize");
-        assert!(json.contains(r#""local_model":"qwen3.5-2b""#));
-        let back: AppSettings = serde_json::from_str(&json).expect("parse");
-        assert_eq!(back.local_model, LocalModelId::Qwen35_2B);
-        let parsed: AppSettings =
-            serde_json::from_str(r#"{"local_model":"qwen3.5-2b"}"#).expect("parse");
-        assert_eq!(parsed.local_model, LocalModelId::Qwen35_2B);
-        let parsed: AppSettings =
-            serde_json::from_str(r#"{"local_model":"qwen3.5-0.8b"}"#).expect("parse");
-        assert_eq!(parsed.local_model, LocalModelId::Qwen35_0_8B);
+    fn removed_qwen_ids_load_as_lfm3_and_save_as_lfm3() {
+        for removed in REMOVED_LOCAL_MODEL_IDS {
+            let contents = format!(r#"{{"provider":"local","local_model":"{removed}"}}"#);
+            assert_eq!(removed_local_model_in(&contents), Some(removed));
+            let parsed: AppSettings = serde_json::from_str(&contents).expect("parse");
+            assert_eq!(parsed.local_model, LocalModelId::Lfm3_1_7B);
+            let json = serde_json::to_string(&parsed).expect("serialize");
+            assert!(json.contains(r#""local_model":"lfm3-1.7b""#));
+            assert_eq!(removed_local_model_in(&json), None);
+        }
+        assert_eq!(
+            removed_local_model_in(r#"{"local_model":"lfm3-1.7b"}"#),
+            None
+        );
+        assert_eq!(removed_local_model_in(r#"{"provider":"gemini"}"#), None);
+        assert_eq!(removed_local_model_in("not json"), None);
     }
 
     #[test]

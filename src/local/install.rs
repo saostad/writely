@@ -291,6 +291,38 @@ fn delete_model_in(data_dir: &Path, id: LocalModelId, running: bool) -> Result<(
     Ok(())
 }
 
+/// Deletes the model files of removed models (and their partial downloads)
+/// under `data_dir`. Returns the file names it deleted.
+fn remove_obsolete_models_in(data_dir: &Path) -> Result<Vec<String>, String> {
+    let models = models_dir_in(data_dir);
+    let mut deleted = Vec::new();
+    for name in catalog::REMOVED_MODEL_FILES {
+        let path = models.join(name);
+        for target in [path.clone(), part_path(&path)] {
+            match std::fs::remove_file(&target) {
+                Ok(()) => {
+                    if let Some(file) = target.file_name() {
+                        deleted.push(file.to_string_lossy().into_owned());
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(format!(
+                        "Could not delete the removed model file {}: {e}",
+                        target.display()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(deleted)
+}
+
+/// Deletes the files of models this version no longer offers (Qwen3.5).
+pub fn remove_obsolete_models() -> Result<Vec<String>, String> {
+    remove_obsolete_models_in(&catalog::local_data_dir())
+}
+
 pub fn delete_model(id: LocalModelId) -> Result<(), String> {
     delete_model_in(
         &catalog::local_data_dir(),
@@ -326,7 +358,7 @@ mod tests {
     #[test]
     fn model_ready_checks_length() {
         let dir = temp_dir("ready");
-        let id = LocalModelId::Qwen35_0_8B;
+        let id = LocalModelId::Lfm3_1_7B;
         assert!(!model_ready_in(&dir, id));
         let path = model_path_in(&dir, id);
         std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
@@ -342,7 +374,7 @@ mod tests {
     #[test]
     fn delete_model_removes_file_and_part() {
         let dir = temp_dir("delete");
-        let id = LocalModelId::Qwen35_2B;
+        let id = LocalModelId::Lfm3_1_7B;
         let path = model_path_in(&dir, id);
         std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
         std::fs::write(&path, b"model").expect("write");
@@ -361,13 +393,40 @@ mod tests {
     }
 
     #[test]
+    fn remove_obsolete_models_deletes_only_removed_files() {
+        let dir = temp_dir("obsolete");
+        let models = models_dir_in(&dir);
+        std::fs::create_dir_all(&models).expect("mkdir");
+        // Nothing to delete yet: not an error.
+        assert!(remove_obsolete_models_in(&dir).expect("empty").is_empty());
+        let removed = models.join(catalog::REMOVED_MODEL_FILES[0]);
+        let removed_part = part_path(&models.join(catalog::REMOVED_MODEL_FILES[1]));
+        let kept = model_path_in(&dir, LocalModelId::Lfm3_1_7B);
+        std::fs::write(&removed, b"old").expect("write");
+        std::fs::write(&removed_part, b"old part").expect("write part");
+        std::fs::write(&kept, b"current").expect("write kept");
+        let mut deleted = remove_obsolete_models_in(&dir).expect("delete");
+        deleted.sort();
+        let mut expected = vec![
+            catalog::REMOVED_MODEL_FILES[0].to_string(),
+            format!("{}.part", catalog::REMOVED_MODEL_FILES[1]),
+        ];
+        expected.sort();
+        assert_eq!(deleted, expected);
+        assert!(!removed.exists());
+        assert!(!removed_part.exists());
+        assert!(kept.exists());
+        cleanup(&dir);
+    }
+
+    #[test]
     fn install_only_downloads_model_when_runtime_ready() {
         let dir = temp_dir("model-only");
         make_runtime_ready(&dir);
         let events: RefCell<Vec<String>> = RefCell::new(Vec::new());
         let phases: RefCell<Vec<InstallPhase>> = RefCell::new(Vec::new());
         let cancel = AtomicBool::new(false);
-        let label = catalog::model_file(LocalModelId::Qwen35_0_8B).label;
+        let label = catalog::model_file(LocalModelId::Lfm3_1_7B).label;
         {
             let mut set_phase = |p: InstallPhase| phases.borrow_mut().push(p);
             let mut download = |_url: &str,
@@ -393,7 +452,7 @@ mod tests {
             };
             perform_install(
                 &dir,
-                LocalModelId::Qwen35_0_8B,
+                LocalModelId::Lfm3_1_7B,
                 &cancel,
                 &mut set_phase,
                 &mut download,
@@ -414,7 +473,7 @@ mod tests {
         let events: RefCell<Vec<String>> = RefCell::new(Vec::new());
         let phases: RefCell<Vec<InstallPhase>> = RefCell::new(Vec::new());
         let cancel = AtomicBool::new(false);
-        let label = catalog::model_file(LocalModelId::Qwen35_2B).label;
+        let label = catalog::model_file(LocalModelId::Lfm3_1_7B).label;
         let runtime = catalog::runtime_file().expect("runtime");
         let archive = dir.join("runtime").join(asset_file_name(runtime.url));
         {
@@ -442,7 +501,7 @@ mod tests {
             };
             perform_install(
                 &dir,
-                LocalModelId::Qwen35_2B,
+                LocalModelId::Lfm3_1_7B,
                 &cancel,
                 &mut set_phase,
                 &mut download,
@@ -497,7 +556,7 @@ mod tests {
             };
             perform_install(
                 &dir,
-                LocalModelId::Qwen35_0_8B,
+                LocalModelId::Lfm3_1_7B,
                 &cancel,
                 &mut set_phase,
                 &mut download,

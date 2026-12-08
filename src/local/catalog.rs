@@ -12,25 +12,10 @@ pub struct ModelFile {
     pub server_args: &'static [&'static str],
 }
 
-static MODEL_0_8B: ModelFile = ModelFile {
-    id: LocalModelId::Qwen35_0_8B,
-    label: "Qwen3.5 0.8B — fast",
-    file_name: "Qwen3.5-0.8B-Q4_K_M.gguf",
-    url: "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0/Qwen3.5-0.8B-Q4_K_M.gguf",
-    sha256: "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-    size: 532517120,
-    server_args: &[],
-};
-
-static MODEL_2B: ModelFile = ModelFile {
-    id: LocalModelId::Qwen35_2B,
-    label: "Qwen3.5 2B — better quality, slower",
-    file_name: "Qwen3.5-2B-MTP-Q4_K_M.gguf",
-    url: "https://huggingface.co/unsloth/Qwen3.5-2B-MTP-GGUF/resolve/e05864f8066d874d5f85aaff007ae57a2a7d1efe/Qwen3.5-2B-Q4_K_M.gguf",
-    sha256: "18c92228fc1498a02506f64593f7cc8cc02f406f732a217c6ba99ad1254d4f0b",
-    size: 1329851808,
-    server_args: &["--spec-type", "draft-mtp"],
-};
+/// Model files that older versions downloaded and this one no longer uses
+/// (the Qwen3.5 models). Startup deletes them, with their partial downloads.
+pub const REMOVED_MODEL_FILES: [&str; 2] =
+    ["Qwen3.5-0.8B-Q4_K_M.gguf", "Qwen3.5-2B-MTP-Q4_K_M.gguf"];
 
 // Liquid AI's quantization-aware (QAD) 4-bit build, from the GGUF repo
 // revision of 2026-11-03 (weights unchanged since the 2026-10-27 release).
@@ -49,8 +34,6 @@ static MODEL_LFM3: ModelFile = ModelFile {
 
 pub fn model_file(id: LocalModelId) -> &'static ModelFile {
     match id {
-        LocalModelId::Qwen35_0_8B => &MODEL_0_8B,
-        LocalModelId::Qwen35_2B => &MODEL_2B,
         LocalModelId::Lfm3_1_7B => &MODEL_LFM3,
     }
 }
@@ -220,13 +203,8 @@ mod tests {
 
     #[test]
     fn every_sha256_is_64_lowercase_hex() {
-        for m in [
-            model_file(LocalModelId::Qwen35_0_8B),
-            model_file(LocalModelId::Qwen35_2B),
-            model_file(LocalModelId::Lfm3_1_7B),
-        ] {
-            assert!(is_lower_hex64(m.sha256), "model {}", m.file_name);
-        }
+        let m = model_file(LocalModelId::Lfm3_1_7B);
+        assert!(is_lower_hex64(m.sha256), "model {}", m.file_name);
         for r in [
             &RUNTIME_MACOS_ARM64,
             &RUNTIME_MACOS_X64,
@@ -239,19 +217,12 @@ mod tests {
     }
 
     #[test]
-    fn models_have_distinct_file_names_and_expected_args() {
-        let small = model_file(LocalModelId::Qwen35_0_8B);
-        let big = model_file(LocalModelId::Qwen35_2B);
-        assert_ne!(small.file_name, big.file_name);
-        assert_eq!(small.id, LocalModelId::Qwen35_0_8B);
-        assert_eq!(big.id, LocalModelId::Qwen35_2B);
-        assert!(small.server_args.is_empty());
-        assert_eq!(big.server_args, &["--spec-type", "draft-mtp"]);
+    fn lfm3_is_the_only_model_and_no_removed_file_matches_it() {
         let lfm = model_file(LocalModelId::Lfm3_1_7B);
         assert_eq!(lfm.id, LocalModelId::Lfm3_1_7B);
-        assert_ne!(lfm.file_name, small.file_name);
-        assert_ne!(lfm.file_name, big.file_name);
         assert!(lfm.url.ends_with(lfm.file_name));
+        assert!(lfm.server_args.is_empty());
+        assert!(!REMOVED_MODEL_FILES.contains(&lfm.file_name));
     }
 
     #[test]

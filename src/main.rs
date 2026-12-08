@@ -376,6 +376,46 @@ fn register_hotkey(
 
 /// Shows the popup at `anchor` (falling back to `fallback`), remembers the
 /// position for later updates, and reports whether it was shown.
+/// The Qwen3.5 local models were removed: points settings that still name one
+/// at LFM3 and deletes their downloaded files. Both are reported in the log
+/// and on the Settings window's status line.
+fn remove_qwen_models() {
+    let mut notes: Vec<String> = Vec::new();
+    match config::migrate_removed_local_model() {
+        Ok(Some(removed)) => {
+            eprintln!(
+                "Writely: warning fallback=true what=\"use the saved local model {removed}\" why=\"that model was removed from Writely\" used=\"lfm3-1.7b\""
+            );
+            notes.push(format!(
+                "The local model {removed} was removed from Writely, so “On this computer” now uses LFM3 1.7B."
+            ));
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("Writely: error: switching off a removed local model failed: {error}");
+            notes.push(error);
+        }
+    }
+    match local::install::remove_obsolete_models() {
+        Ok(deleted) if !deleted.is_empty() => {
+            eprintln!(
+                "Writely: deleted removed local model files: {}",
+                deleted.join(", ")
+            );
+            notes
+                .push("Deleted the downloaded Qwen3.5 model files to free disk space.".to_string());
+        }
+        Ok(_) => {}
+        Err(error) => {
+            eprintln!("Writely: error: {error}");
+            notes.push(error);
+        }
+    }
+    if !notes.is_empty() {
+        settings::set_provider_message(Some(notes.join(" ")));
+    }
+}
+
 fn show_popup(
     text: &str,
     is_error: bool,
@@ -2528,7 +2568,6 @@ fn main() {
     let mut menu_refresh_id: u64 = 0;
     let mut provider_menu_state: Option<(config::Provider, [bool; 4])> = None;
     let mut quit_id = tray_icon::menu::MenuId::new("quit");
-    #[cfg(target_os = "windows")]
     let mut about_id = tray_icon::menu::MenuId::new("about");
     #[cfg(target_os = "linux")]
     let mut check_text_id = tray_icon::menu::MenuId::new("check-text");
@@ -2564,8 +2603,8 @@ fn main() {
                     }
                     Err(error) => eprintln!("Writely: {error}"),
                 }
+                remove_qwen_models();
                 let settings_item = MenuItem::with_id("settings", "Settings…", true, None);
-                #[cfg(target_os = "windows")]
                 let about_item = MenuItem::with_id("about", "About Writely…", true, None);
                 let quit_item = MenuItem::with_id("quit", "Quit Writely", true, None);
                 let provider_submenu = Submenu::new("Provider", true);
@@ -2608,10 +2647,7 @@ fn main() {
                     ))
                 };
                 settings_id = settings_item.id().clone();
-                #[cfg(target_os = "windows")]
-                {
-                    about_id = about_item.id().clone();
-                }
+                about_id = about_item.id().clone();
                 quit_id = quit_item.id().clone();
                 if let Some(item) = &new_pause_item {
                     pause_id = item.id().clone();
@@ -2630,16 +2666,18 @@ fn main() {
                         &check_text_item,
                         &provider_submenu,
                         &settings_item,
+                        &about_item,
                         &quit_item,
                     ]),
                     None => Menu::with_items(&[
                         &check_text_item,
                         &provider_submenu,
                         &settings_item,
+                        &about_item,
                         &quit_item,
                     ]),
                 };
-                #[cfg(target_os = "windows")]
+                #[cfg(not(target_os = "linux"))]
                 let menu_result = match &new_pause_item {
                     Some(pause) => Menu::with_items(&[
                         pause,
@@ -2655,17 +2693,6 @@ fn main() {
                         &about_item,
                         &quit_item,
                     ]),
-                };
-                #[cfg(target_os = "macos")]
-                let menu_result = match &new_pause_item {
-                    Some(pause) => Menu::with_items(&[
-                        pause,
-                        &separator,
-                        &provider_submenu,
-                        &settings_item,
-                        &quit_item,
-                    ]),
-                    None => Menu::with_items(&[&provider_submenu, &settings_item, &quit_item]),
                 };
                 pause_item = new_pause_item;
                 provider_items = vec![
@@ -2753,9 +2780,20 @@ fn main() {
                 }
             }
             Event::UserEvent(UserEvent::MenuEvent(event)) => {
-                #[cfg(target_os = "windows")]
                 if event.id == about_id {
-                    settings::show_about();
+                    popup::hide();
+                    if let Err(error) = settings::show_about() {
+                        eprintln!("Writely: error: {error}");
+                        // No caret to anchor a popup to from the tray menu:
+                        // show the failure on the tray icon's tooltip.
+                        if let Some(tray) = &tray_icon {
+                            if let Err(tooltip_error) = tray.set_tooltip(Some(&error)) {
+                                eprintln!(
+                                    "Writely: could not update the tray tooltip: {tooltip_error}"
+                                );
+                            }
+                        }
+                    }
                 }
                 #[cfg(target_os = "linux")]
                 if event.id == check_text_id {

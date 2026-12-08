@@ -558,8 +558,8 @@ mod tests {
     }
 
     #[test]
-    fn server_args_for_0_8b_have_no_mtp_and_no_key() {
-        let settings = settings_for(LocalModelId::Qwen35_0_8B);
+    fn server_args_for_lfm3_have_no_mtp_and_no_key() {
+        let settings = settings_for(LocalModelId::Lfm3_1_7B);
         let args = server_args(Path::new("/tmp/model.gguf"), 1234, &settings);
         assert_eq!(args[0], "-m");
         assert_eq!(args[1], "/tmp/model.gguf");
@@ -578,16 +578,6 @@ mod tests {
         assert!(!args.contains(&"draft-mtp".to_string()));
         let key = "0123456789abcdef0123456789abcdef";
         assert!(args.iter().all(|a| !a.contains(key)));
-    }
-
-    #[test]
-    fn server_args_for_2b_end_with_mtp() {
-        let settings = settings_for(LocalModelId::Qwen35_2B);
-        let args = server_args(Path::new("/tmp/model.gguf"), 9, &settings);
-        assert_eq!(
-            &args[args.len() - 2..],
-            &["--spec-type".to_string(), "draft-mtp".to_string()]
-        );
     }
 
     #[test]
