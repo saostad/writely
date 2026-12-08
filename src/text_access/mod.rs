@@ -310,6 +310,12 @@ pub(crate) fn is_terminal_app(pid: u32) -> bool {
     }
 }
 
+/// Whether process `pid` is Microsoft Teams or its focused WebView2 editor.
+#[cfg(target_os = "windows")]
+pub(crate) fn is_teams_app(pid: u32) -> bool {
+    windows::is_teams_app(pid)
+}
+
 /// Selects `range` in the field so a paste replaces exactly that text.
 /// Windows only; other platforms have no caller.
 #[cfg(target_os = "windows")]

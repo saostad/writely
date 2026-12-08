@@ -245,6 +245,16 @@ fn is_teams_exe(exe: &str) -> bool {
     name.eq_ignore_ascii_case("ms-teams.exe") || name.eq_ignore_ascii_case("msedgewebview2.exe")
 }
 
+pub(crate) fn is_teams_app(pid: u32) -> bool {
+    match process_exe_name(pid) {
+        Ok(exe) => is_teams_exe(&exe),
+        Err(error) => {
+            eprintln!("Writely: {error}");
+            false
+        }
+    }
+}
+
 /// Whether a focused control is an editable field where selecting all is
 /// expected to affect only the field, not the surrounding app/document.
 fn can_select_all_control(exe: &str, class_name: &str, control_type: Option<ControlType>) -> bool {

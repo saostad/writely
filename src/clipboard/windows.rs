@@ -26,8 +26,8 @@ use windows::Win32::System::Memory::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    VIRTUAL_KEY, VK_A, VK_C, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL,
-    VK_RMENU, VK_RSHIFT, VK_RWIN, VK_V,
+    KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_A, VK_C, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
+    VK_LWIN, VK_RCONTROL, VK_RETURN, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowThreadProcessId, IsWindow, SetForegroundWindow,
@@ -220,6 +220,25 @@ fn key_input(key: VIRTUAL_KEY, key_up: bool) -> INPUT {
     }
 }
 
+fn unicode_input(unit: u16, key_up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0),
+                wScan: unit,
+                dwFlags: if key_up {
+                    KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+                } else {
+                    KEYEVENTF_UNICODE
+                },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
 fn send_inputs(inputs: &[INPUT]) -> Result<(), String> {
     // SAFETY: inputs is a valid slice of INPUT records for the call.
     let sent = unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
@@ -233,6 +252,43 @@ fn send_inputs(inputs: &[INPUT]) -> Result<(), String> {
             inputs.len()
         ))
     }
+}
+
+fn send_unicode_text(text: &str) -> Result<(), String> {
+    const MAX_UNITS_PER_BATCH: usize = 256;
+    let units: Vec<u16> = text.encode_utf16().collect();
+    for batch in units.chunks(MAX_UNITS_PER_BATCH) {
+        let mut inputs = Vec::with_capacity(batch.len() * 2);
+        for unit in batch {
+            inputs.push(unicode_input(*unit, false));
+            inputs.push(unicode_input(*unit, true));
+        }
+        send_inputs(&inputs)?;
+    }
+    Ok(())
+}
+
+fn send_soft_break() -> Result<(), String> {
+    send_inputs(&[
+        key_input(VK_SHIFT, false),
+        key_input(VK_RETURN, false),
+        key_input(VK_RETURN, true),
+        key_input(VK_SHIFT, true),
+    ])
+}
+
+fn type_text(text: &str) -> Result<(), String> {
+    let normalized = normalize_line_endings(text);
+    let mut start = 0;
+    for (index, ch) in normalized.char_indices() {
+        if ch != '\n' {
+            continue;
+        }
+        send_unicode_text(&normalized[start..index])?;
+        send_soft_break()?;
+        start = index + ch.len_utf8();
+    }
+    send_unicode_text(&normalized[start..])
 }
 
 /// Releases Ctrl, Alt, Shift and both Win keys, but only those actually
@@ -458,6 +514,30 @@ fn read_unicode_text() -> Option<String> {
     Some(text.trim_end_matches('\0').to_string())
 }
 
+fn normalize_line_endings(text: &str) -> String {
+    let mut normalized = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                normalized.push('\n');
+            }
+            _ => normalized.push(ch),
+        }
+    }
+    normalized
+}
+
+fn clipboard_text_units(text: &str) -> Vec<u16> {
+    normalize_line_endings(text)
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
 /// Registered formats that tell clipboard history, cloud sync and
 /// clipboard monitors to ignore the content.
 const MONITOR_EXCLUDE_FORMAT: &str = "ExcludeClipboardContentFromMonitorProcessing";
@@ -606,7 +686,7 @@ pub fn copy_suggestion(text: &str) -> Result<(), String> {
     let _guard = open_clipboard()?;
     // SAFETY: the clipboard is open (this guard holds it).
     unsafe { EmptyClipboard() }.map_err(|error| error.to_string())?;
-    let units: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let units = clipboard_text_units(text);
     let mut bytes = Vec::with_capacity(units.len() * 2);
     for unit in &units {
         bytes.extend_from_slice(&unit.to_le_bytes());
@@ -661,10 +741,7 @@ fn paste_suggestion_inner(
         unsafe { EmptyClipboard() }
             .map_err(|error| format!("Could not write the suggestion to the clipboard: {error}"))?;
         let result = (|| -> Result<u32, String> {
-            let units: Vec<u16> = suggestion
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect();
+            let units = clipboard_text_units(suggestion);
             let mut bytes = Vec::with_capacity(units.len() * 2);
             for unit in &units {
                 bytes.extend_from_slice(&unit.to_le_bytes());
@@ -718,14 +795,23 @@ pub fn paste_suggestion_after_select_all(
     suggestion: &str,
     target_window: Option<isize>,
 ) -> Result<(), String> {
+    if crate::text_access::is_teams_app(pid) {
+        activate_target_window(pid, target_window)?;
+        release_modifiers();
+        send_ctrl_key(VK_A)
+            .map_err(|error| format!("Could not select the text to replace: {error}"))?;
+        std::thread::sleep(Duration::from_millis(RESELECT_WAIT_MS));
+        return type_text(suggestion)
+            .map_err(|error| format!("Could not type the suggestion into Teams: {error}"));
+    }
     paste_suggestion_inner(pid, suggestion, true, target_window)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        is_skipped_format, is_synthesized_text, paste_write_error, should_restore,
-        terminal_copy_outcome,
+        clipboard_text_units, is_skipped_format, is_synthesized_text, paste_write_error,
+        should_restore, terminal_copy_outcome,
     };
     use crate::clipboard::CopyResult;
 
@@ -741,6 +827,14 @@ mod tests {
         // Non-text formats are never synthesized text.
         assert!(!is_synthesized_text(15, Some(13)));
         assert!(!is_synthesized_text(0xC000, Some(13)));
+    }
+
+    #[test]
+    fn clipboard_text_normalizes_line_endings_without_removing_blank_lines() {
+        assert_eq!(
+            String::from_utf16_lossy(&clipboard_text_units("one\r\ntwo\rthree\n\nfour")),
+            "one\ntwo\nthree\n\nfour\0"
+        );
     }
 
     #[test]
